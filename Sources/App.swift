@@ -1,0 +1,414 @@
+// ClaudeUsageBar — a menu bar tracker for Claude plan usage limits and extra-usage credits,
+// with themes, a pixel pet whose mood follows your usage, and achievements.
+
+import SwiftUI
+import AppKit
+
+// MARK: - Store
+
+@MainActor
+final class UsageStore: ObservableObject {
+    @Published var windows: [LimitWindow] = []
+    @Published var extra: ExtraUsage?
+    @Published var breakdown: [BreakdownRow] = []
+    @Published var plan: String?
+    @Published var error: String?
+    @Published var lastUpdated: Date?
+    @Published var loading = false
+    @Published var thresholds = Thresholds()
+    @Published var now = Date()
+    @Published var frame = 0
+    @Published var lastResetAt: Date?
+    @Published var unlocked: [String: Double] =
+        UserDefaults.standard.dictionary(forKey: "achievements") as? [String: Double] ?? [:]
+    @Published var themeID: ThemeID = ThemeID(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .minimal {
+        didSet { UserDefaults.standard.set(themeID.rawValue, forKey: "theme") }
+    }
+    @Published var petInMenuBar: Bool = UserDefaults.standard.object(forKey: "petInMenuBar") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(petInMenuBar, forKey: "petInMenuBar") }
+    }
+
+    var theme: Theme { Theme.get(themeID) }
+
+    private var timers: [Timer] = []
+    private var lastResetRefresh: Date?
+    static let interval: TimeInterval = 300   // 5 minutes; be gentle with the endpoint
+
+    init() {
+        Notifier.requestPermission()
+        Task { await refresh() }
+        timers.append(Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
+            Task { await self?.refresh() }
+        })
+        // Keeps the countdown current, and refreshes right after a maxed-out limit resets.
+        timers.append(Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        })
+        // Pet animation.
+        timers.append(Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.frame &+= 1 }
+        })
+    }
+
+    private func tick() {
+        now = Date()
+        let resetPassed = windows.contains {
+            $0.utilization >= 100 && ($0.resetsAt.map { $0.addingTimeInterval(30) <= now } ?? false)
+        }
+        if resetPassed, lastResetRefresh.map({ now.timeIntervalSince($0) > 120 }) ?? true {
+            lastResetRefresh = now
+            Task { await refresh() }
+        }
+    }
+
+    func refresh() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let r = try await UsageAPI.fetch()
+            windows = r.windows; extra = r.extra; breakdown = r.breakdown; plan = r.plan
+            thresholds = r.thresholds
+            error = nil
+            lastUpdated = Date()
+            now = Date()
+
+            let events = Tracker.update(windows: r.windows, thresholds: r.thresholds)
+            Notifier.handle(events, extraEnabled: r.extra?.enabled ?? false)
+            if events.contains(where: { $0.justReset }) { lastResetAt = Date() }
+
+            let fresh = Achievements.evaluate(events, extra: r.extra, breakdown: r.breakdown)
+                .filter { unlocked[$0] == nil }
+            for id in fresh.sorted() {
+                unlocked[id] = Date().timeIntervalSince1970
+                if let a = Achievements.byID[id] { Notifier.send("🏆 Achievement unlocked: \(a.name)", a.detail) }
+            }
+            if !fresh.isEmpty { UserDefaults.standard.set(unlocked, forKey: "achievements") }
+            if let dir = ProcessInfo.processInfo.environment["CUB_SNAPSHOT_DIR"] { snapshot(to: dir) }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Debug aid: CUB_SNAPSHOT_DIR=/some/dir renders the panel in every theme plus the
+    /// menu bar label to PNGs after the first refresh, then quits. No screen permissions needed.
+    private func snapshot(to dir: String) {
+        func write<V: View>(_ view: V, _ name: String) {
+            let r = ImageRenderer(content: view)
+            r.scale = 2
+            if let cg = r.cgImage,
+               let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
+        }
+        for id in ThemeID.allCases {
+            let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            write(UsagePanel(store: self, themeOverride: id).background(dark ? Color(white: 0.16) : .white),
+                  "panel-\(id.rawValue).png")
+        }
+        write(HStack(spacing: 3) {
+            Image(nsImage: Pet.image(mood, frame: 1, scale: 1))
+            Text(menuBarTitle).font(.system(size: 13)).monospacedDigit()
+        }.padding(6).background(Color(nsColor: .windowBackgroundColor)), "menubar.png")
+        NSApp.terminate(nil)
+    }
+
+    // MARK: Derived state
+
+    /// The maxed-out limit that resets last, i.e. the one you're actually waiting on.
+    var blockingWindow: LimitWindow? {
+        windows.filter { $0.utilization >= 100 && ($0.resetsAt ?? .distantPast) > now }
+            .max { ($0.resetsAt ?? .distantPast) < ($1.resetsAt ?? .distantPast) }
+    }
+
+    var worstSeverity: Severity {
+        windows.map { severity($0.utilization, thresholds) }.max() ?? .normal
+    }
+
+    /// Weekly usage relative to how much of the week has gone by: 1.0 means exactly on pace.
+    var weeklyPace: Double? {
+        guard let w = windows.first(where: { $0.id == "seven_day" }), let r = w.resetsAt else { return nil }
+        let elapsed = 1 - r.timeIntervalSince(now) / (7 * 86400)
+        guard elapsed > 0.05 else { return nil }
+        return (w.utilization / 100) / elapsed
+    }
+
+    var mood: Mood {
+        if blockingWindow != nil { return .asleep }
+        if let r = lastResetAt, now.timeIntervalSince(r) < 600 { return .waking }
+        switch worstSeverity {
+        case .critical, .maxed: return .panic
+        case .warning: return .sweaty
+        case .normal: break
+        }
+        if let p = weeklyPace, p > 1.25,
+           (windows.first { $0.id == "seven_day" }?.utilization ?? 0) >= 20 { return .sweaty }
+        return .chill
+    }
+
+    var moodText: (title: String, detail: String) {
+        let n = Pet.name
+        switch mood {
+        case .asleep:
+            let left = timeUntil(blockingWindow?.resetsAt) ?? "soon"
+            return ("\(n) is asleep", "Limit reached. Back in \(left).")
+        case .waking: return ("\(n) just woke up", "A limit reset. Go build something!")
+        case .panic: return ("\(n) is panicking", "Almost out. Pace yourself.")
+        case .sweaty:
+            return worstSeverity >= .warning
+                ? ("\(n) is sweating", "Getting close to a limit.")
+                : ("\(n) is sweating", "You're burning through the week fast.")
+        case .chill: return ("\(n) is chilling", "You're on pace.")
+        }
+    }
+
+    var menuBarTitle: String {
+        if windows.isEmpty { return error == nil ? "…" : "!" }
+        if let b = blockingWindow, let r = b.resetsAt {
+            return "back in " + shortDuration(r.timeIntervalSince(now))
+        }
+        let five = windows.first { $0.id == "five_hour" }
+        let week = windows.first { $0.id == "seven_day" }
+        return [five.map { "\(Int($0.utilization.rounded()))%" },
+                week.map { "\(Int($0.utilization.rounded()))%" }]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+// MARK: - Menu bar icon (when the pet is off)
+
+/// Menu bar labels are drawn as monochrome templates, so a colored icon has to be a
+/// non-template NSImage. Normal state stays a template so it matches light/dark menu bars.
+func menuBarIcon(_ s: Severity) -> NSImage {
+    let name = s == .maxed ? "hourglass" : "gauge.with.needle"
+    let base = NSImage(systemSymbolName: name, accessibilityDescription: "Claude usage")!
+    let size = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+    guard s != .normal else {
+        let img = base.withSymbolConfiguration(size)!
+        img.isTemplate = true
+        return img
+    }
+    let color: NSColor = s == .warning ? .systemOrange : .systemRed
+    let img = base.withSymbolConfiguration(size.applying(.init(paletteColors: [color])))!
+    img.isTemplate = false
+    return img
+}
+
+// MARK: - Views
+
+struct UsageRow: View {
+    let theme: Theme
+    let label: String
+    let utilization: Double     // percent used
+    let severity: Severity
+    let detail: String
+    var remainingOverride: String? = nil
+
+    var body: some View {
+        let remaining = theme.showsRemaining
+        let shown = remaining ? max(0, 100 - utilization) : utilization
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label).font(theme.font(12, .medium))
+                Spacer()
+                Text(remainingOverride ?? "\(Int(shown.rounded()))%")
+                    .font(theme.font(12, .semibold)).monospacedDigit()
+            }
+            ThemedBar(theme: theme, fraction: shown / 100, color: theme.color(severity))
+            if !detail.isEmpty {
+                Text(detail).font(theme.font(10)).foregroundStyle(theme.secondary)
+            }
+        }
+    }
+}
+
+struct PetCard: View {
+    @ObservedObject var store: UsageStore
+    let theme: Theme
+    var body: some View {
+        let text = store.moodText
+        HStack(spacing: 12) {
+            Image(nsImage: Pet.image(store.mood, frame: store.frame, scale: 3))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text.title).font(theme.font(13, .semibold))
+                Text(text.detail).font(theme.font(11)).foregroundStyle(theme.secondary)
+                if let p = store.weeklyPace {
+                    Text(String(format: "Week pace %.1f×", p))
+                        .font(theme.font(10)).foregroundStyle(theme.secondary)
+                        .help("Weekly usage relative to how much of the week has passed. 1.0× is exactly on pace.")
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: theme.id == .rpg ? 0 : 8).fill(theme.track.opacity(0.6)))
+    }
+}
+
+struct AchievementShelf: View {
+    @ObservedObject var store: UsageStore
+    let theme: Theme
+    var body: some View {
+        let count = Achievements.all.filter { store.unlocked[$0.id] != nil }.count
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(theme.achievementsTitle) \(count)/\(Achievements.all.count)")
+                .font(theme.font(11)).foregroundStyle(theme.secondary)
+            HStack(spacing: 8) {
+                ForEach(Achievements.all) { a in
+                    let got = store.unlocked[a.id] != nil
+                    ZStack {
+                        if theme.id == .rpg {
+                            Rectangle().fill(got ? theme.badge.opacity(0.25) : theme.track)
+                        } else {
+                            Circle().fill(got ? theme.badge.opacity(0.22) : theme.track)
+                        }
+                        Image(systemName: got ? a.symbol : "lock.fill")
+                            .font(.system(size: got ? 13 : 10))
+                            .foregroundStyle(got ? theme.badge : theme.secondary.opacity(0.7))
+                    }
+                    .frame(width: 32, height: 32)
+                    .help(got ? "\(a.name): \(a.detail)" : "Locked: \(a.name). \(a.detail)")
+                }
+            }
+        }
+    }
+}
+
+struct UsagePanel: View {
+    @ObservedObject var store: UsageStore
+    var themeOverride: ThemeID? = nil
+
+    var body: some View {
+        let theme = themeOverride.map(Theme.get) ?? store.theme
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(theme.title).font(.system(size: 15, weight: .bold, design: theme.titleDesign))
+                if let plan = store.plan {
+                    Text(theme.id == .terminal ? "--plan=\(plan)" : plan.capitalized)
+                        .font(theme.font(11)).foregroundStyle(theme.secondary)
+                }
+                Spacer()
+                if store.loading { ProgressView().controlSize(.small) }
+                Menu {
+                    Picker("Theme", selection: $store.themeID) {
+                        ForEach(ThemeID.allCases) { Text($0.name).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    Divider()
+                    Toggle("Show \(Pet.name) in menu bar", isOn: $store.petInMenuBar)
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            }
+
+            PetCard(store: store, theme: theme)
+
+            if let err = store.error {
+                Text(err).font(theme.font(11)).foregroundStyle(theme.critical)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ForEach(store.windows) { w in
+                UsageRow(theme: theme, label: theme.label(w), utilization: w.utilization,
+                         severity: severity(w.utilization, store.thresholds), detail: theme.detail(w))
+            }
+
+            let rows = store.breakdown.filter { $0.percentOfLimit > 0 }
+            if !rows.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(theme.breakdownTitle).font(theme.font(11)).foregroundStyle(theme.secondary)
+                    ForEach(rows) { b in
+                        HStack {
+                            Text(b.name).font(theme.font(11))
+                            Spacer()
+                            Text("\(Int(b.percentOfLimit.rounded()))%").font(theme.font(11)).monospacedDigit()
+                        }
+                    }
+                }
+            }
+
+            if let x = store.extra {
+                Divider().overlay(theme.track)
+                extraRow(x, theme)
+            }
+
+            Divider().overlay(theme.track)
+            AchievementShelf(store: store, theme: theme)
+
+            Divider().overlay(theme.track)
+            HStack {
+                if let t = store.lastUpdated {
+                    Text("Updated \(t.formatted(date: .omitted, time: .shortened))")
+                        .font(theme.font(10)).foregroundStyle(theme.secondary)
+                }
+                Spacer()
+                Button("Refresh") { Task { await store.refresh() } }
+                Button("Usage page") { NSWorkspace.shared.open(URL(string: "https://claude.ai/settings/usage")!) }
+                Button("Quit") { NSApp.terminate(nil) }
+            }
+            .controlSize(.small)
+        }
+        .foregroundStyle(theme.foreground)
+        .padding(14)
+        .frame(width: 320)
+        .background(theme.background ?? .clear)
+        .environment(\.colorScheme, theme.colorScheme ?? systemScheme)
+    }
+
+    private var systemScheme: ColorScheme {
+        NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
+    }
+
+    @ViewBuilder
+    private func extraRow(_ x: ExtraUsage, _ theme: Theme) -> some View {
+        if x.enabled, let used = x.used {
+            let util = x.utilization ?? (x.limit.map { $0 > 0 ? used / $0 * 100 : 0 } ?? 0)
+            let sev = severity(util, store.thresholds)
+            let c = x.currency
+            // Headline: the credit balance when known, else what's left under the monthly cap.
+            let total = x.balance.map { $0 + (x.promo ?? 0) } ?? x.remaining
+            let capStr = x.limit.map { " of " + money($0, c) + " cap" } ?? ""
+            let leftStr = (x.balance != nil ? x.remaining : nil).map { " · " + money($0, c) + " left under cap" } ?? ""
+            let detail = money(used, c) + " used" + capStr + " this month" + leftStr
+            VStack(alignment: .leading, spacing: 6) {
+                switch theme.id {
+                case .rpg:
+                    UsageRow(theme: theme, label: "🪙 GOLD", utilization: util, severity: sev,
+                             detail: detail, remainingOverride: total.map { money($0, c) })
+                case .terminal:
+                    UsageRow(theme: theme, label: "credits", utilization: util, severity: sev,
+                             detail: "# " + detail, remainingOverride: total.map { money($0, c) })
+                default:
+                    UsageRow(theme: theme, label: "Usage credits", utilization: util, severity: sev,
+                             detail: detail,
+                             remainingOverride: total.map { money($0, c) + (x.balance != nil ? "" : " available") })
+                }
+                if let p = x.promo, p > 0 {
+                    Text("Includes \(money(p, c)) promo credits").font(theme.font(10)).foregroundStyle(theme.secondary)
+                }
+            }
+        } else {
+            Text("Extra usage: off").font(theme.font(11)).foregroundStyle(theme.secondary)
+        }
+    }
+}
+
+@main
+struct ClaudeUsageBarApp: App {
+    @StateObject private var store = UsageStore()
+    var body: some Scene {
+        MenuBarExtra {
+            UsagePanel(store: store)
+        } label: {
+            HStack(spacing: 3) {
+                Image(nsImage: store.petInMenuBar
+                      ? Pet.image(store.mood, frame: store.frame, scale: 1)
+                      : menuBarIcon(store.worstSeverity))
+                Text(store.menuBarTitle).monospacedDigit()
+            }
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
