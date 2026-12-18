@@ -39,7 +39,31 @@ final class LogScanner: @unchecked Sendable {
     /// Reads only what was appended since the last scan, so after the first run this is cheap.
     func scan(since: Date, now: Date = Date()) -> ProjectReport {
         lock.lock(); defer { lock.unlock() }
+        scanFiles(since: since)
+        let keepFrom = since.addingTimeInterval(-86400)
+        records = records.filter { $0.value.t >= keepFrom }
+        return report(since: since, now: now)
+    }
 
+    /// Project shares and activity per 24h slice for a past week [from, to). Call it before
+    /// `scan` moves on to the new week, which drops older records.
+    func period(from: Date, to: Date) -> (projects: [ProjectShare], slices: [Double]) {
+        lock.lock(); defer { lock.unlock() }
+        scanFiles(since: from)
+        var byCwd: [String: Double] = [:]
+        var slices = [Double](repeating: 0, count: 7)
+        for r in records.values where r.t >= from && r.t < to {
+            byCwd[r.cwd, default: 0] += r.weight
+            slices[min(6, Int(r.t.timeIntervalSince(from) / 86400))] += r.weight
+        }
+        let total = byCwd.values.reduce(0, +)
+        let projects = byCwd.sorted { $0.value > $1.value }.map {
+            ProjectShare(id: $0.key, name: Self.displayName($0.key), share: total > 0 ? $0.value / total : 0)
+        }
+        return (projects, slices)
+    }
+
+    private func scanFiles(since: Date) {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
         if let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) {
             for case let url as URL in e where url.pathExtension == "jsonl" {
@@ -53,10 +77,6 @@ final class LogScanner: @unchecked Sendable {
                 offsets[path] = off + read(url, from: off)
             }
         }
-
-        let keepFrom = since.addingTimeInterval(-86400)
-        records = records.filter { $0.value.t >= keepFrom }
-        return report(since: since, now: now)
     }
 
     /// Parses complete lines from `offset`; returns how many bytes were consumed.

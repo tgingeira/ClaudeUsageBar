@@ -50,6 +50,14 @@ struct Theme {
         }
     }
 
+    var reportTitle: String {
+        switch id {
+        case .terminal: return "# weekly_report --last"
+        case .rpg: return "QUEST REPORT"
+        default: return "Last week's report card"
+        }
+    }
+
     var projectsTitle: String {
         switch id {
         case .terminal: return "# claude_code --by-project"

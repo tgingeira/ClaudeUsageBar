@@ -30,7 +30,9 @@ final class UsageStore: ObservableObject {
     }
 
     var theme: Theme { Theme.get(themeID) }
+    @Published var tab: PanelTab = .now
     @Published var projectReport: ProjectReport?
+    @Published var report = ReportCard.last
     @Published var xp = Leveling.xp
     @Published var streak = Leveling.streak
     @Published var lastGain = Leveling.lastGain
@@ -100,10 +102,17 @@ final class UsageStore: ObservableObject {
                 }
             }
             xp = Leveling.xp; streak = Leveling.streak; lastGain = Leveling.lastGain
+
+            if let w = events.first(where: { $0.window.id == "seven_day" }), let ended = w.ended {
+                await makeReport(ended, newReset: w.window.resetsAt)
+            }
             history.record(r.windows)
             notifyForecast()
             await scanProjects()
-            if let dir = ProcessInfo.processInfo.environment["CUB_SNAPSHOT_DIR"] { snapshot(to: dir) }
+            if let dir = ProcessInfo.processInfo.environment["CUB_SNAPSHOT_DIR"] {
+                if report == nil { report = await previewReport() }
+                snapshot(to: dir)
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -120,16 +129,45 @@ final class UsageStore: ObservableObject {
                 try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
             }
         }
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         for id in ThemeID.allCases {
-            let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            write(UsagePanel(store: self, themeOverride: id).background(dark ? Color(white: 0.16) : .white),
-                  "panel-\(id.rawValue).png")
+            for tab in PanelTab.allCases {
+                write(UsagePanel(store: self, themeOverride: id, tabOverride: tab)
+                        .background(dark ? Color(white: 0.16) : .white),
+                      "panel-\(id.rawValue)-\(tab.rawValue.lowercased()).png")
+            }
         }
         write(HStack(spacing: 3) {
             Image(nsImage: Pet.image(mood, frame: 1, scale: 1, level: levelInfo.level))
             Text(menuBarTitle).font(.system(size: 13)).monospacedDigit()
         }.padding(6).background(Color(nsColor: .windowBackgroundColor)), "menubar.png")
         NSApp.terminate(nil)
+    }
+
+    /// Builds and announces the report for the week that just ended. Must run before
+    /// scanProjects moves the log scanner on to the new week.
+    private func makeReport(_ ended: EndedPeriod, newReset: Date?) async {
+        guard let end = ended.resetAt ?? newReset?.addingTimeInterval(-7 * 86400) else { return }
+        let start = end.addingTimeInterval(-7 * 86400)
+        let scanner = self.scanner
+        let logs = await Task.detached(priority: .utility) { scanner.period(from: start, to: end) }.value
+        let r = ReportCard.make(start: start, end: end, used: ended.util ?? 0, hitLimit: ended.level == .maxed,
+                                history: history.samples, slicesFromLogs: logs.slices, projects: logs.projects,
+                                unlocked: unlocked, streak: streak)
+        ReportCard.last = r
+        report = r
+        Notifier.send("📋 Week report: \(r.grade)", ReportCard.notificationBody(r))
+    }
+
+    /// Debug aid for snapshots: a report for the week so far, without saving or notifying.
+    func previewReport() async -> WeekReport? {
+        guard let w = weekWindow, let end = w.resetsAt else { return nil }
+        let start = end.addingTimeInterval(-7 * 86400)
+        let scanner = self.scanner
+        let logs = await Task.detached { scanner.period(from: start, to: end) }.value
+        return ReportCard.make(start: start, end: end, used: w.utilization, hitLimit: w.utilization >= 100,
+                               history: history.samples, slicesFromLogs: logs.slices, projects: logs.projects,
+                               unlocked: unlocked, streak: streak)
     }
 
     private func scanProjects() async {
@@ -318,35 +356,6 @@ struct PetCard: View {
     }
 }
 
-struct AchievementShelf: View {
-    @ObservedObject var store: UsageStore
-    let theme: Theme
-    var body: some View {
-        let count = Achievements.all.filter { store.unlocked[$0.id] != nil }.count
-        VStack(alignment: .leading, spacing: 6) {
-            Text("\(theme.achievementsTitle) \(count)/\(Achievements.all.count)")
-                .font(theme.font(11)).foregroundStyle(theme.secondary)
-            HStack(spacing: 8) {
-                ForEach(Achievements.all) { a in
-                    let got = store.unlocked[a.id] != nil
-                    ZStack {
-                        if theme.id == .rpg {
-                            Rectangle().fill(got ? theme.badge.opacity(0.25) : theme.track)
-                        } else {
-                            Circle().fill(got ? theme.badge.opacity(0.22) : theme.track)
-                        }
-                        Image(systemName: got ? a.symbol : "lock.fill")
-                            .font(.system(size: got ? 13 : 10))
-                            .foregroundStyle(got ? theme.badge : theme.secondary.opacity(0.7))
-                    }
-                    .frame(width: 32, height: 32)
-                    .help(got ? "\(a.name): \(a.detail)" : "Locked: \(a.name). \(a.detail)")
-                }
-            }
-        }
-    }
-}
-
 struct ChartPoint: Identifiable {
     let t: Date
     let v: Double
@@ -441,9 +450,212 @@ struct ProjectsSection: View {
     }
 }
 
+struct ReportCardView: View {
+    let theme: Theme
+    let report: WeekReport
+
+    var body: some View {
+        let r = report
+        VStack(alignment: .leading, spacing: 6) {
+            Text(theme.reportTitle).font(theme.font(11)).foregroundStyle(theme.secondary)
+            HStack(alignment: .top, spacing: 10) {
+                Text(r.grade)
+                    .font(.system(size: 28, weight: .heavy, design: theme.design == .default ? .rounded : theme.design))
+                    .frame(width: 44, height: 44)
+                    .background(RoundedRectangle(cornerRadius: theme.id == .rpg ? 0 : 8).fill(gradeColor.opacity(0.2)))
+                    .foregroundStyle(gradeColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(r.verdict).font(theme.font(11, .medium)).fixedSize(horizontal: false, vertical: true)
+                    Text(line1).font(theme.font(10)).foregroundStyle(theme.secondary)
+                    if let line2 { Text(line2).font(theme.font(10)).foregroundStyle(theme.secondary) }
+                    if !r.achievements.isEmpty {
+                        Text("Unlocked: " + r.achievements.joined(separator: ", "))
+                            .font(theme.font(10)).foregroundStyle(theme.badge)
+                    }
+                }
+            }
+            .help(r.spreadFromLogs
+                  ? "How evenly the week was spread is estimated from Claude Code activity on this Mac (the app hadn't saved a full week of readings yet)."
+                  : "Grade: half how much of the week you used, half how evenly it was spread over the seven days.")
+        }
+    }
+
+    private var gradeColor: Color {
+        switch report.grade {
+        case "S": return theme.badge
+        case "A": return theme.normal
+        case "B": return theme.warning
+        default: return theme.critical
+        }
+    }
+
+    private var line1: String {
+        let range = report.start.formatted(.dateTime.month(.abbreviated).day()) + "–"
+            + report.end.addingTimeInterval(-1).formatted(.dateTime.month(.abbreviated).day())
+        var s = "\(range) · \(Int(report.used.rounded()))% used"
+        if report.sessionLimitHits > 0 {
+            s += " · session limit hit \(report.sessionLimitHits)×"
+        }
+        return s
+    }
+
+    private var line2: String? {
+        var parts: [String] = []
+        if let d = report.busiestDay { parts.append("Busiest: \(weekdayName(d))") }
+        if let p = report.topProject, let s = report.topProjectShare {
+            parts.append("Top: \(p) (\(Int((s * 100).rounded()))%)")
+        }
+        if report.streak > 0 { parts.append("🔥 \(report.streak)") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+enum PanelTab: String, CaseIterable, Identifiable {
+    case now = "Now", week = "Week", trophies = "Trophies"
+    var id: String { rawValue }
+}
+
+/// A themed tab bar (drawn by hand so it matches every theme).
+struct TabBar: View {
+    let theme: Theme
+    @Binding var selection: PanelTab
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(PanelTab.allCases) { tab in
+                let on = tab == selection
+                Button { selection = tab } label: {
+                    Text(theme.id == .terminal ? tab.rawValue.lowercased() : theme.id == .rpg ? tab.rawValue.uppercased() : tab.rawValue)
+                        .font(theme.font(11, on ? .bold : .regular))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: theme.id == .rpg ? 0 : 6)
+                            .fill(on ? theme.normal.opacity(0.22) : Color.clear))
+                        .foregroundStyle(on ? theme.normal : theme.secondary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: theme.id == .rpg ? 0 : 8).fill(theme.track.opacity(0.6)))
+    }
+}
+
+struct AchievementList: View {
+    @ObservedObject var store: UsageStore
+    let theme: Theme
+    var body: some View {
+        let count = Achievements.all.filter { store.unlocked[$0.id] != nil }.count
+        VStack(alignment: .leading, spacing: 8) {
+            Text("\(theme.achievementsTitle) \(count)/\(Achievements.all.count)")
+                .font(theme.font(11)).foregroundStyle(theme.secondary)
+            ForEach(Achievements.all) { a in
+                let when = store.unlocked[a.id].map { Date(timeIntervalSince1970: $0) }
+                HStack(spacing: 10) {
+                    ZStack {
+                        if theme.id == .rpg { Rectangle().fill(when != nil ? theme.badge.opacity(0.25) : theme.track) }
+                        else { Circle().fill(when != nil ? theme.badge.opacity(0.22) : theme.track) }
+                        Image(systemName: when != nil ? a.symbol : "lock.fill")
+                            .font(.system(size: when != nil ? 12 : 9))
+                            .foregroundStyle(when != nil ? theme.badge : theme.secondary.opacity(0.7))
+                    }
+                    .frame(width: 28, height: 28)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(a.name).font(theme.font(12, .semibold))
+                            .foregroundStyle(when != nil ? theme.foreground : theme.secondary)
+                        Text(a.detail + (when.map { " · " + $0.formatted(.dateTime.month(.abbreviated).day()) } ?? ""))
+                            .font(theme.font(10)).foregroundStyle(theme.secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct LevelSummary: View {
+    @ObservedObject var store: UsageStore
+    let theme: Theme
+    var body: some View {
+        let lv = store.levelInfo
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(Pet.name) · level \(lv.level) · \(lv.xp) XP").font(theme.font(12, .semibold))
+            if let next = Leveling.unlocks[lv.level + 1] {
+                Text("Level \(lv.level + 1) in \(lv.next - lv.xp) XP: \(next)").font(theme.font(10)).foregroundStyle(theme.secondary)
+            }
+            if let g = store.lastGain { Text("Last: \(g)").font(theme.font(10)).foregroundStyle(theme.secondary) }
+            Text("+5 per session ended under the limit · +100 per week under the weekly limit (+50 if you used half) · +25 per streak week · +50 per achievement")
+                .font(theme.font(10)).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct UsagePanel: View {
     @ObservedObject var store: UsageStore
     var themeOverride: ThemeID? = nil
+    var tabOverride: PanelTab? = nil
+
+    @ViewBuilder
+    private func nowTab(_ theme: Theme) -> some View {
+        PetCard(store: store, theme: theme)
+
+        if let err = store.error {
+            Text(err).font(theme.font(11)).foregroundStyle(theme.critical)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        ForEach(store.windows) { w in
+            let suffix = w.id == "seven_day" ? theme.forecastSuffix(weekly: store.weeklyForecast)
+                : w.id == "five_hour" ? theme.forecastSuffix(sessionFullIn: store.sessionFullIn) : ""
+            UsageRow(theme: theme, label: theme.label(w), utilization: w.utilization,
+                     severity: severity(w.utilization, store.thresholds), detail: theme.detail(w) + suffix)
+        }
+
+        if let x = store.extra {
+            Divider().overlay(theme.track)
+            extraRow(x, theme)
+        }
+    }
+
+    @ViewBuilder
+    private func weekTab(_ theme: Theme) -> some View {
+        if let w = store.weekWindow, let reset = w.resetsAt {
+            WeekChart(theme: theme, points: store.weekPoints,
+                      start: reset.addingTimeInterval(-7 * 86400), end: reset)
+        }
+
+        let rows = store.breakdown.filter { $0.percentOfLimit > 0 }
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(theme.breakdownTitle).font(theme.font(11)).foregroundStyle(theme.secondary)
+                ForEach(rows) { b in
+                    HStack {
+                        Text(b.name).font(theme.font(11))
+                        Spacer()
+                        Text("\(Int(b.percentOfLimit.rounded()))%").font(theme.font(11)).monospacedDigit()
+                    }
+                }
+            }
+        }
+
+        if let report = store.projectReport, report.total > 0 {
+            ProjectsSection(theme: theme, report: report)
+        }
+
+        if let r = store.report {
+            Divider().overlay(theme.track)
+            ReportCardView(theme: theme, report: r)
+        } else {
+            Text("Your first report card arrives when the week resets.")
+                .font(theme.font(10)).foregroundStyle(theme.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func trophiesTab(_ theme: Theme) -> some View {
+        LevelSummary(store: store, theme: theme)
+        Divider().overlay(theme.track)
+        AchievementList(store: store, theme: theme)
+    }
 
     var body: some View {
         let theme = themeOverride.map(Theme.get) ?? store.theme
@@ -471,50 +683,13 @@ struct UsagePanel: View {
                 .fixedSize()
             }
 
-            PetCard(store: store, theme: theme)
+            TabBar(theme: theme, selection: tabOverride.map { .constant($0) } ?? $store.tab)
 
-            if let err = store.error {
-                Text(err).font(theme.font(11)).foregroundStyle(theme.critical)
-                    .fixedSize(horizontal: false, vertical: true)
+            switch tabOverride ?? store.tab {
+            case .now: nowTab(theme)
+            case .week: weekTab(theme)
+            case .trophies: trophiesTab(theme)
             }
-
-            ForEach(store.windows) { w in
-                let suffix = w.id == "seven_day" ? theme.forecastSuffix(weekly: store.weeklyForecast)
-                    : w.id == "five_hour" ? theme.forecastSuffix(sessionFullIn: store.sessionFullIn) : ""
-                UsageRow(theme: theme, label: theme.label(w), utilization: w.utilization,
-                         severity: severity(w.utilization, store.thresholds), detail: theme.detail(w) + suffix)
-            }
-
-            if let w = store.weekWindow, let reset = w.resetsAt {
-                WeekChart(theme: theme, points: store.weekPoints,
-                          start: reset.addingTimeInterval(-7 * 86400), end: reset)
-            }
-
-            let rows = store.breakdown.filter { $0.percentOfLimit > 0 }
-            if !rows.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(theme.breakdownTitle).font(theme.font(11)).foregroundStyle(theme.secondary)
-                    ForEach(rows) { b in
-                        HStack {
-                            Text(b.name).font(theme.font(11))
-                            Spacer()
-                            Text("\(Int(b.percentOfLimit.rounded()))%").font(theme.font(11)).monospacedDigit()
-                        }
-                    }
-                }
-            }
-
-            if let report = store.projectReport, report.total > 0 {
-                ProjectsSection(theme: theme, report: report)
-            }
-
-            if let x = store.extra {
-                Divider().overlay(theme.track)
-                extraRow(x, theme)
-            }
-
-            Divider().overlay(theme.track)
-            AchievementShelf(store: store, theme: theme)
 
             Divider().overlay(theme.track)
             HStack {
