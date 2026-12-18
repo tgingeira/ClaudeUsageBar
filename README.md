@@ -80,3 +80,7 @@ The images above use made-up demo data. Docs mode needs no network access and ch
 ./build.sh
 CUB_DOCS_DIR="$PWD/docs/images" ./ClaudeUsageBar.app/Contents/MacOS/ClaudeUsageBar
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
