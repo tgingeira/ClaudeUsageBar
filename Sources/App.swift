@@ -32,6 +32,20 @@ final class UsageStore: ObservableObject {
 
     var theme: Theme { Theme.get(themeID) }
     @Published var tab: PanelTab = .now
+    private var hotKey: HotKey?
+    @Published var hotKeyEnabled: Bool = UserDefaults.standard.object(forKey: "hotKey") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(hotKeyEnabled, forKey: "hotKey"); applyHotKey() }
+    }
+    @Published var hotKeyFailed = false
+
+    private func applyHotKey() {
+        hotKey = nil
+        guard hotKeyEnabled else { hotKeyFailed = false; return }
+        hotKey = HotKey { HotKey.togglePanel() }
+        hotKeyFailed = hotKey == nil
+        if hotKeyFailed { NSLog("ClaudeUsageBar: couldn't register \(HotKey.display)") }
+    }
+
     @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
     @Published var loginItemNote: String?
 
@@ -66,6 +80,7 @@ final class UsageStore: ObservableObject {
 
     init() {
         Notifier.requestPermission()
+        applyHotKey()
         Task { await refresh() }
         timers.append(Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
             Task { await self?.refresh() }
@@ -695,6 +710,8 @@ struct UsagePanel: View {
                     .pickerStyle(.inline)
                     Divider()
                     Toggle("Show \(Pet.name) in menu bar", isOn: $store.petInMenuBar)
+                    Toggle("Open with \(HotKey.display)" + (store.hotKeyFailed ? " (in use by another app)" : ""),
+                           isOn: $store.hotKeyEnabled)
                     Toggle("Launch at login", isOn: Binding(get: { store.launchAtLogin },
                                                             set: { store.setLaunchAtLogin($0) }))
                 } label: {
