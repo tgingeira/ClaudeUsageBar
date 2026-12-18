@@ -8,6 +8,7 @@ struct Sample: Codable {
     let week: Double?
     let fiveReset: Date?
     let weekReset: Date?
+    var credits: Double? = nil   // extra-usage credits used this month (absent in older files)
 }
 
 final class History {
@@ -24,15 +25,26 @@ final class History {
         }
     }
 
-    func record(_ windows: [LimitWindow], at now: Date = Date()) {
+    func record(_ windows: [LimitWindow], extra: ExtraUsage?, at now: Date = Date()) {
         // A manual refresh right after an automatic one replaces it rather than piling up.
         if let last = samples.last, now.timeIntervalSince(last.t) < 60 { samples.removeLast() }
         let five = windows.first { $0.id == "five_hour" }
         let week = windows.first { $0.id == "seven_day" }
         samples.append(Sample(t: now, five: five?.utilization, week: week?.utilization,
-                              fiveReset: five?.resetsAt, weekReset: week?.resetsAt))
+                              fiveReset: five?.resetsAt, weekReset: week?.resetsAt,
+                              credits: extra?.enabled == true ? extra?.used : nil))
         samples.removeAll { now.timeIntervalSince($0.t) > 14 * 86400 }
         if let data = try? JSONEncoder().encode(samples) { try? data.write(to: url, options: .atomic) }
+    }
+
+    /// Extra-usage credits spent between two times: the rises between saved readings, starting
+    /// from the last reading before `from`. A drop means the monthly allowance reset.
+    func creditsSpent(from: Date, to: Date) -> Double {
+        let withCredits = samples.filter { $0.credits != nil && $0.t <= to }
+        let start = withCredits.lastIndex { $0.t < from } ?? withCredits.firstIndex { $0.t >= from }
+        guard let start else { return 0 }
+        let pts = withCredits[start...].compactMap(\.credits)
+        return zip(pts, pts.dropFirst()).reduce(0) { $0 + ($1.1 >= $1.0 ? $1.1 - $1.0 : $1.1) }
     }
 }
 

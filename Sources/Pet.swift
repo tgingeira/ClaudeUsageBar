@@ -4,6 +4,7 @@ import AppKit
 
 enum Mood {
     case chill, sweaty, panic, asleep, waking
+    case broke     // extra-usage credits are being spent
 }
 
 extension NSColor {
@@ -46,6 +47,7 @@ enum Pet {
     private static let scarf = NSColor(hex: 0x7B61FF)
     private static let gold = NSColor(hex: 0xF5C542)
     private static let jewel = NSColor(hex: 0xE5534B)
+    private static let coinEdge = NSColor(hex: 0xC9962A)
 
     static func bodyColor(_ m: Mood) -> NSColor {
         switch m {
@@ -54,6 +56,7 @@ enum Pet {
         case .panic: return NSColor(hex: 0xE5534B)
         case .asleep: return NSColor(hex: 0x8E9AAF)
         case .waking: return NSColor(hex: 0x6BB8F0)
+        case .broke: return NSColor(hex: 0xB07A45)
         }
     }
 
@@ -107,6 +110,17 @@ enum Pet {
             put([(4, 7), (5, 6), (6, 7), (9, 7), (10, 6), (11, 7)], eye)                     // ^ ^
             put([(5, 9), (10, 9), (6, 10), (7, 10), (8, 10), (9, 10)], eye)                  // big grin
             put(frame % 2 == 0 ? [(0, 5), (1, 6), (15, 5), (14, 6)] : [(0, 8), (15, 8)], b) // stretching arms
+        case .broke:
+            put([(4, 5), (5, 5), (10, 5), (11, 5)], eye)                                     // worried brows
+            put([(5, 7), (5, 8), (10, 7), (10, 8)], eye)
+            put([(6, 10), (7, 9), (8, 9), (9, 10)], eye)                                     // frown
+            // A coin floats up and away, then the next one goes.
+            let step = frame % 4
+            if step < 3 {
+                let y = 4 - step * 2
+                put([(14, y), (15, y), (14, y + 1)], gold)
+                put([(15, y + 1)], coinEdge)
+            }
         }
 
         // Panic shakes side to side.

@@ -123,6 +123,7 @@ struct Achievement: Identifiable {
     let name: String
     let detail: String
     let symbol: String
+    var shame = false     // a badge you'd rather not earn: no XP, shown in red
 }
 
 enum Achievements {
@@ -137,8 +138,9 @@ enum Achievements {
                     symbol: "chevron.left.forwardslash.chevron.right"),
         Achievement(id: "underBudget", name: "Under Budget", detail: "Finish a week below 80%",
                     symbol: "leaf.fill"),
-        Achievement(id: "bigSpender", name: "Big Spender", detail: "Spend 10 in extra credits in a month",
-                    symbol: "creditcard.fill"),
+        // Keeps its old id so an earlier unlock carries over.
+        Achievement(id: "bigSpender", name: "Over Budget", detail: "Spent 10+ in extra credits in a month",
+                    symbol: "flame.fill", shame: true),
     ]
     static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
 

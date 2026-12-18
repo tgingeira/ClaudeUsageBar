@@ -21,6 +21,8 @@ final class UsageStore: ObservableObject {
     @Published var now = Date()
     @Published var frame = 0
     @Published var lastResetAt: Date?
+    @Published var creditsDraining = false        // credits went up in the last 30 minutes
+    @Published var recentCreditSpend: Double = 0  // credits spent in the last hour
     @Published var unlocked: [String: Double] =
         UserDefaults.standard.dictionary(forKey: "achievements") as? [String: Double] ?? [:]
     @Published var themeID: ThemeID = ThemeID(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .minimal {
@@ -102,6 +104,8 @@ final class UsageStore: ObservableObject {
 
     init() {
         Notifier.requestPermission()
+        Leveling.refundShameBadges()
+        xp = Leveling.xp
         applyHotKey()
         Task { await refresh() }
         // Keeps the countdown current, refreshes on the adaptive schedule,
@@ -149,23 +153,32 @@ final class UsageStore: ObservableObject {
                 .filter { unlocked[$0] == nil }
             for id in fresh.sorted() {
                 unlocked[id] = Date().timeIntervalSince1970
-                if let a = Achievements.byID[id] { Notifier.send("🏆 Achievement unlocked: \(a.name)", a.detail) }
+                guard let a = Achievements.byID[id] else { continue }
+                Notifier.send(a.shame ? "💸 Badge of shame: \(a.name)" : "🏆 Achievement unlocked: \(a.name)", a.detail)
             }
             if !fresh.isEmpty { UserDefaults.standard.set(unlocked, forKey: "achievements") }
 
             let before = Leveling.info(Leveling.xp).level
-            if !Leveling.process(events, newAchievements: fresh.count).isEmpty {
+            let weekEnd = events.first { $0.window.id == "seven_day" }?.ended?.resetAt
+            let weekSpent = weekEnd.map { history.creditsSpent(from: $0.addingTimeInterval(-7 * 86400), to: $0) } ?? 0
+            let earned = fresh.filter { Achievements.byID[$0]?.shame == false }.count
+            if !Leveling.process(events, newAchievements: earned, weekCreditsSpent: weekSpent).isEmpty {
                 let after = Leveling.info(Leveling.xp).level
                 if after > before {
                     Notifier.send("\(Pet.name) reached level \(after)!", Leveling.unlocks[after] ?? "Keep it up.")
                 }
             }
+            if let x = r.extra, x.enabled, let used = x.used { Leveling.chargeCredits(used: used, currency: x.currency) }
             xp = Leveling.xp; streak = Leveling.streak; lastGain = Leveling.lastGain
 
             if let w = events.first(where: { $0.window.id == "seven_day" }), let ended = w.ended {
                 await makeReport(ended, newReset: w.window.resetsAt)
             }
-            history.record(r.windows)
+            history.record(r.windows, extra: r.extra)
+            let t = Date()
+            creditsDraining = history.creditsSpent(from: t.addingTimeInterval(-1800), to: t) >= 0.01
+            recentCreditSpend = history.creditsSpent(from: t.addingTimeInterval(-3600), to: t)
+            notifyCreditSpend()
             notifyForecast()
             notifySessionPace()
             await scanProjects()
@@ -213,7 +226,8 @@ final class UsageStore: ObservableObject {
         let logs = await Task.detached(priority: .utility) { scanner.period(from: start, to: end) }.value
         let r = ReportCard.make(start: start, end: end, used: ended.util ?? 0, hitLimit: ended.level == .maxed,
                                 history: history.samples, slicesFromLogs: logs.slices, projects: logs.projects,
-                                unlocked: unlocked, streak: streak)
+                                unlocked: unlocked, streak: streak,
+                                creditsSpent: history.creditsSpent(from: start, to: end), currency: currency)
         ReportCard.last = r
         report = r
         Notifier.send("📋 Week report: \(r.grade)", ReportCard.notificationBody(r))
@@ -227,7 +241,8 @@ final class UsageStore: ObservableObject {
         let logs = await Task.detached { scanner.period(from: start, to: end) }.value
         return ReportCard.make(start: start, end: end, used: w.utilization, hitLimit: w.utilization >= 100,
                                history: history.samples, slicesFromLogs: logs.slices, projects: logs.projects,
-                               unlocked: unlocked, streak: streak)
+                               unlocked: unlocked, streak: streak,
+                               creditsSpent: history.creditsSpent(from: start, to: end), currency: currency)
     }
 
     private func scanProjects() async {
@@ -245,6 +260,19 @@ final class UsageStore: ObservableObject {
         UserDefaults.standard.set(period, forKey: key)
         Notifier.send("Heads up: weekly limit by \(weekdayTime(d))",
                       "At your pace over the last day you'll run out before it resets \(weekdayTime(reset)).")
+    }
+
+    var currency: String { extra?.currency ?? "USD" }
+
+    /// One notice per session, the first time it starts costing credits.
+    private func notifyCreditSpend() {
+        guard creditsDraining else { return }
+        let reset = blockingWindow?.resetsAt ?? sessionWindow?.resetsAt
+        let key = "creditSpend.notified", period = reset.map { String(Int($0.timeIntervalSince1970 / 600)) } ?? "none"
+        guard UserDefaults.standard.string(forKey: key) != period else { return }
+        UserDefaults.standard.set(period, forKey: key)
+        let free = timeUntil(blockingWindow?.resetsAt).map { "Free again in \($0). " } ?? ""
+        Notifier.send("💸 Spending credits now", free + "\(Pet.name) loses 10 XP per \(money(1, currency)) spent.")
     }
 
     /// One heads-up per session when the last hour's pace fills it within 15 minutes.
@@ -296,6 +324,7 @@ final class UsageStore: ObservableObject {
     }
 
     var mood: Mood {
+        if creditsDraining { return .broke }
         if blockingWindow != nil { return .asleep }
         if let r = lastResetAt, now.timeIntervalSince(r) < 600 { return .waking }
         switch worstSeverity {
@@ -313,7 +342,13 @@ final class UsageStore: ObservableObject {
         switch mood {
         case .asleep:
             let left = timeUntil(blockingWindow?.resetsAt) ?? "soon"
+            if extra?.enabled == true, (extra?.remaining ?? 1) > 0 {
+                return ("\(n) is asleep", "Now costs credits. Free in \(left).")
+            }
             return ("\(n) is asleep", "Limit reached. Back in \(left).")
+        case .broke:
+            let free = timeUntil(blockingWindow?.resetsAt).map { " Free again in \($0)." } ?? ""
+            return ("\(n) is burning money", "\(money(recentCreditSpend, currency)) of credits in the last hour.\(free)")
         case .waking: return ("\(n) just woke up", "A limit reset. Go build something!")
         case .panic: return ("\(n) is panicking", "Almost out. Pace yourself.")
         case .sweaty:
@@ -326,6 +361,10 @@ final class UsageStore: ObservableObject {
 
     var menuBarTitle: String {
         if windows.isEmpty { return error == nil ? "…" : "!" }
+        if creditsDraining, let used = extra?.used {
+            let left = blockingWindow?.resetsAt.map { " · " + shortDuration($0.timeIntervalSince(now)) } ?? ""
+            return "−" + money(used, currency) + left
+        }
         if let b = blockingWindow, let r = b.resetsAt {
             return "back in " + shortDuration(r.timeIntervalSince(now))
         }
@@ -418,7 +457,7 @@ struct PetCard: View {
                         .font(theme.font(9)).foregroundStyle(theme.secondary).monospacedDigit()
                 }
                 .padding(.top, 2)
-                .help((store.lastGain.map { "Last: \($0)\n" } ?? "") + "XP: +5 per session ended under the limit, +100 per week under the weekly limit (+50 if you used half of it), +25 per streak week, +50 per achievement."
+                .help((store.lastGain.map { "Last: \($0)\n" } ?? "") + "XP: +5 per session ended under the limit, +100 per week under the weekly limit (+50 if you used half of it), +25 per streak week, +50 per achievement. −10 per \(money(1, store.currency)) of extra credits spent (never below the level's start)."
                       + (Leveling.unlocks[lv.level + 1].map { "\nNext level: \($0)" } ?? ""))
             }
             Spacer(minLength: 0)
@@ -540,6 +579,10 @@ struct ReportCardView: View {
                     Text(r.verdict).font(theme.font(11, .medium)).fixedSize(horizontal: false, vertical: true)
                     Text(line1).font(theme.font(10)).foregroundStyle(theme.secondary)
                     if let line2 { Text(line2).font(theme.font(10)).foregroundStyle(theme.secondary) }
+                    if let c = r.creditsSpent {
+                        Text("−" + money(c, r.currency ?? "USD") + " in extra credits")
+                            .font(theme.font(10, .semibold)).foregroundStyle(theme.critical)
+                    }
                     if !r.achievements.isEmpty {
                         Text("Unlocked: " + r.achievements.joined(separator: ", "))
                             .font(theme.font(10)).foregroundStyle(theme.badge)
@@ -617,24 +660,27 @@ struct AchievementList: View {
     @ObservedObject var store: UsageStore
     let theme: Theme
     var body: some View {
-        let count = Achievements.all.filter { store.unlocked[$0.id] != nil }.count
+        let good = Achievements.all.filter { !$0.shame }
+        let count = good.filter { store.unlocked[$0.id] != nil }.count
+        let shamed = Achievements.all.filter { $0.shame && store.unlocked[$0.id] != nil }.count
         VStack(alignment: .leading, spacing: 8) {
-            Text("\(theme.achievementsTitle) \(count)/\(Achievements.all.count)")
+            Text("\(theme.achievementsTitle) \(count)/\(good.count)" + (shamed > 0 ? " · \(shamed) shame" : ""))
                 .font(theme.font(11)).foregroundStyle(theme.secondary)
             ForEach(Achievements.all) { a in
                 let when = store.unlocked[a.id].map { Date(timeIntervalSince1970: $0) }
+                let tint = a.shame ? theme.critical : theme.badge
                 HStack(spacing: 10) {
                     ZStack {
-                        if theme.id == .rpg { Rectangle().fill(when != nil ? theme.badge.opacity(0.25) : theme.track) }
-                        else { Circle().fill(when != nil ? theme.badge.opacity(0.22) : theme.track) }
-                        Image(systemName: when != nil ? a.symbol : "lock.fill")
+                        if theme.id == .rpg { Rectangle().fill(when != nil ? tint.opacity(0.25) : theme.track) }
+                        else { Circle().fill(when != nil ? tint.opacity(0.22) : theme.track) }
+                        Image(systemName: when != nil ? a.symbol : (a.shame ? "hand.thumbsdown.fill" : "lock.fill"))
                             .font(.system(size: when != nil ? 12 : 9))
-                            .foregroundStyle(when != nil ? theme.badge : theme.secondary.opacity(0.7))
+                            .foregroundStyle(when != nil ? tint : theme.secondary.opacity(0.7))
                     }
                     .frame(width: 28, height: 28)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(a.name).font(theme.font(12, .semibold))
-                            .foregroundStyle(when != nil ? theme.foreground : theme.secondary)
+                        Text(a.name + (a.shame ? " (shame)" : "")).font(theme.font(12, .semibold))
+                            .foregroundStyle(when != nil ? (a.shame ? theme.critical : theme.foreground) : theme.secondary)
                         Text(a.detail + (when.map { " · " + $0.formatted(.dateTime.month(.abbreviated).day()) } ?? ""))
                             .font(theme.font(10)).foregroundStyle(theme.secondary)
                     }
@@ -655,7 +701,7 @@ struct LevelSummary: View {
                 Text("Level \(lv.level + 1) in \(lv.next - lv.xp) XP: \(next)").font(theme.font(10)).foregroundStyle(theme.secondary)
             }
             if let g = store.lastGain { Text("Last: \(g)").font(theme.font(10)).foregroundStyle(theme.secondary) }
-            Text("+5 per session ended under the limit · +100 per week under the weekly limit (+50 if you used half) · +25 per streak week · +50 per achievement")
+            Text("+5 per session ended under the limit · +100 per week under the weekly limit (+50 if you used half) · +25 per streak week · +50 per achievement · −10 per \(money(1, store.currency)) of extra credits spent (never below the level's start)")
                 .font(theme.font(10)).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -806,25 +852,28 @@ struct UsagePanel: View {
     private func extraRow(_ x: ExtraUsage, _ theme: Theme) -> some View {
         if x.enabled, let used = x.used {
             let util = x.utilization ?? (x.limit.map { $0 > 0 ? used / $0 * 100 : 0 } ?? 0)
-            let sev = severity(util, store.thresholds)
+            // Spending credits is never "fine": any spend shows at least the warning color.
+            let sev = max(severity(util, store.thresholds), used >= 0.01 ? .warning : .normal)
             let c = x.currency
             // Headline: the credit balance when known, else what's left under the monthly cap.
             let total = x.balance.map { $0 + (x.promo ?? 0) } ?? x.remaining
-            let capStr = x.limit.map { " of " + money($0, c) + " cap" } ?? ""
+            let spent = money(used, c)
+            let cap = x.limit.map { money($0, c) }
             let leftStr = (x.balance != nil ? x.remaining : nil).map { " · " + money($0, c) + " left under cap" } ?? ""
-            let detail = money(used, c) + " used" + capStr + " this month" + leftStr
             VStack(alignment: .leading, spacing: 6) {
                 switch theme.id {
                 case .rpg:
                     UsageRow(theme: theme, label: "🪙 GOLD", utilization: util, severity: sev,
-                             detail: detail, remainingOverride: total.map { money($0, c) })
+                             detail: "−\(spent) gold lost" + (cap.map { " of \($0) cap" } ?? "") + leftStr,
+                             remainingOverride: total.map { money($0, c) })
                 case .terminal:
                     UsageRow(theme: theme, label: "credits", utilization: util, severity: sev,
-                             detail: "# " + detail, remainingOverride: total.map { money($0, c) })
+                             detail: "# spent -\(spent)" + (cap.map { " of \($0) cap" } ?? "") + leftStr,
+                             remainingOverride: total.map { money($0, c) })
                 default:
                     UsageRow(theme: theme, label: "Usage credits", utilization: util, severity: sev,
-                             detail: detail,
-                             remainingOverride: total.map { money($0, c) + (x.balance != nil ? "" : " available") })
+                             detail: "−\(spent) this month" + (cap.map { " · cap \($0)" } ?? "") + leftStr,
+                             remainingOverride: total.map { money($0, c) + (x.balance != nil ? "" : " left") })
                 }
                 if let p = x.promo, p > 0 {
                     Text("Includes \(money(p, c)) promo credits").font(theme.font(10)).foregroundStyle(theme.secondary)
