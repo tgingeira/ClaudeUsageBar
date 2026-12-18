@@ -4,6 +4,7 @@
 import SwiftUI
 import AppKit
 import Charts
+import ServiceManagement
 
 // MARK: - Store
 
@@ -31,6 +32,25 @@ final class UsageStore: ObservableObject {
 
     var theme: Theme { Theme.get(themeID) }
     @Published var tab: PanelTab = .now
+    @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @Published var loginItemNote: String?
+
+    /// Registers this copy of the app as a login item (System Settings → General → Login Items).
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            loginItemNote = "Couldn't change Launch at login: \(error.localizedDescription)"
+        }
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        if status == .requiresApproval {
+            loginItemNote = "Allow ClaudeUsageBar in System Settings → Login Items."
+            SMAppService.openSystemSettingsLoginItems()
+        } else if launchAtLogin || !on {
+            loginItemNote = nil
+        }
+    }
     @Published var projectReport: ProjectReport?
     @Published var report = ReportCard.last
     @Published var xp = Leveling.xp
@@ -675,12 +695,19 @@ struct UsagePanel: View {
                     .pickerStyle(.inline)
                     Divider()
                     Toggle("Show \(Pet.name) in menu bar", isOn: $store.petInMenuBar)
+                    Toggle("Launch at login", isOn: Binding(get: { store.launchAtLogin },
+                                                            set: { store.setLaunchAtLogin($0) }))
                 } label: {
                     Image(systemName: "gearshape")
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+            }
+
+            if let note = store.loginItemNote {
+                Text(note).font(theme.font(10)).foregroundStyle(theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             TabBar(theme: theme, selection: tabOverride.map { .constant($0) } ?? $store.tab)
