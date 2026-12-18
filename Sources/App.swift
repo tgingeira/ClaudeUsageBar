@@ -31,6 +31,10 @@ final class UsageStore: ObservableObject {
 
     var theme: Theme { Theme.get(themeID) }
     @Published var projectReport: ProjectReport?
+    @Published var xp = Leveling.xp
+    @Published var streak = Leveling.streak
+    @Published var lastGain = Leveling.lastGain
+    var levelInfo: LevelInfo { Leveling.info(xp) }
     let history = History()
     private let scanner = LogScanner()
 
@@ -87,6 +91,15 @@ final class UsageStore: ObservableObject {
                 if let a = Achievements.byID[id] { Notifier.send("🏆 Achievement unlocked: \(a.name)", a.detail) }
             }
             if !fresh.isEmpty { UserDefaults.standard.set(unlocked, forKey: "achievements") }
+
+            let before = Leveling.info(Leveling.xp).level
+            if !Leveling.process(events, newAchievements: fresh.count).isEmpty {
+                let after = Leveling.info(Leveling.xp).level
+                if after > before {
+                    Notifier.send("\(Pet.name) reached level \(after)!", Leveling.unlocks[after] ?? "Keep it up.")
+                }
+            }
+            xp = Leveling.xp; streak = Leveling.streak; lastGain = Leveling.lastGain
             history.record(r.windows)
             notifyForecast()
             await scanProjects()
@@ -113,7 +126,7 @@ final class UsageStore: ObservableObject {
                   "panel-\(id.rawValue).png")
         }
         write(HStack(spacing: 3) {
-            Image(nsImage: Pet.image(mood, frame: 1, scale: 1))
+            Image(nsImage: Pet.image(mood, frame: 1, scale: 1, level: levelInfo.level))
             Text(menuBarTitle).font(.system(size: 13)).monospacedDigit()
         }.padding(6).background(Color(nsColor: .windowBackgroundColor)), "menubar.png")
         NSApp.terminate(nil)
@@ -267,15 +280,36 @@ struct PetCard: View {
     var body: some View {
         let text = store.moodText
         HStack(spacing: 12) {
-            Image(nsImage: Pet.image(store.mood, frame: store.frame, scale: 3))
+            let lv = store.levelInfo
+            Image(nsImage: Pet.image(store.mood, frame: store.frame, scale: 3, level: lv.level))
             VStack(alignment: .leading, spacing: 2) {
-                Text(text.title).font(theme.font(13, .semibold))
+                HStack(spacing: 6) {
+                    Text(text.title).font(theme.font(13, .semibold))
+                    Text("Lv \(lv.level)").font(theme.font(10, .bold))
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Capsule().fill(theme.badge.opacity(0.25)))
+                        .foregroundStyle(theme.badge)
+                }
                 Text(text.detail).font(theme.font(11)).foregroundStyle(theme.secondary)
                 if let p = store.weeklyPace {
-                    Text(String(format: "Week pace %.1f×", p))
+                    Text(String(format: "Week pace %.1f×", p) + (store.streak > 0 ? "  🔥 \(store.streak)-week streak" : ""))
                         .font(theme.font(10)).foregroundStyle(theme.secondary)
-                        .help("Weekly usage relative to how much of the week has passed. 1.0× is exactly on pace.")
+                        .help("Weekly usage relative to how much of the week has passed. 1.0× is exactly on pace. The streak counts weeks finished under the weekly limit.")
                 }
+                HStack(spacing: 6) {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(theme.track)
+                            Capsule().fill(theme.badge).frame(width: max(3, g.size.width * lv.progress))
+                        }
+                    }
+                    .frame(height: 4)
+                    Text("\(lv.xp - lv.floor)/\(lv.next - lv.floor) XP")
+                        .font(theme.font(9)).foregroundStyle(theme.secondary).monospacedDigit()
+                }
+                .padding(.top, 2)
+                .help((store.lastGain.map { "Last: \($0)\n" } ?? "") + "XP: +5 per session ended under the limit, +100 per week under the weekly limit (+50 if you used half of it), +25 per streak week, +50 per achievement."
+                      + (Leveling.unlocks[lv.level + 1].map { "\nNext level: \($0)" } ?? ""))
             }
             Spacer(minLength: 0)
         }
@@ -549,7 +583,7 @@ struct ClaudeUsageBarApp: App {
         } label: {
             HStack(spacing: 3) {
                 Image(nsImage: store.petInMenuBar
-                      ? Pet.image(store.mood, frame: store.frame, scale: 1)
+                      ? Pet.image(store.mood, frame: store.frame, scale: 1, level: store.levelInfo.level)
                       : menuBarIcon(store.worstSeverity))
                 Text(store.menuBarTitle).monospacedDigit()
             }

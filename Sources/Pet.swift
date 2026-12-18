@@ -41,6 +41,11 @@ enum Pet {
     private static let sweat = NSColor(hex: 0x8FD8FF)
     private static let snooze = NSColor(hex: 0x9AA4B2)
     private static let shine = NSColor(white: 1, alpha: 0.55)
+    private static let leaf = NSColor(hex: 0x2E9E4F)
+    private static let sparkle = NSColor(hex: 0xFFE27A)
+    private static let scarf = NSColor(hex: 0x7B61FF)
+    private static let gold = NSColor(hex: 0xF5C542)
+    private static let jewel = NSColor(hex: 0xE5534B)
 
     static func bodyColor(_ m: Mood) -> NSColor {
         switch m {
@@ -53,7 +58,7 @@ enum Pet {
     }
 
     /// The pixels for one animation frame, keyed "x,y".
-    static func pixels(_ mood: Mood, frame: Int) -> [Int: NSColor] {
+    static func pixels(_ mood: Mood, frame: Int, level: Int = 1) -> [Int: NSColor] {
         var px: [Int: NSColor] = [:]
         func put(_ pts: [(Int, Int)], _ c: NSColor) { for (x, y) in pts where x >= 0 && x < width - 1 { px[y * width + x] = c } }
 
@@ -62,6 +67,19 @@ enum Pet {
             for (x, ch) in row.enumerated() where ch == "B" { px[y * width + x] = b }
         }
         put([(4, 4), (5, 4), (3, 5)], shine)
+
+        // Level cosmetics. Drawn before the mood's face so expressions always win.
+        if level >= 2 && level < 5 { put([(9, 1), (10, 0), (10, 1)], leaf) }
+        if level >= 3 && frame % 6 < 3 { put([(1, 1), (0, 2), (1, 2), (2, 2), (1, 3)], sparkle) }
+        if level >= 4 {
+            put((2...13).map { ($0, 11) }, scarf)
+            put([(12, 12)], scarf)
+        }
+        if level >= 5 {
+            for (x, y) in [(7, 1), (8, 1), (8, 2)] { px.removeValue(forKey: y * width + x) }   // crown replaces the sprout
+            put((5...10).flatMap { [($0, 1), ($0, 2)] } + [(5, 0), (7, 0), (8, 0), (10, 0)], gold)
+            put([(7, 2), (8, 2)], jewel)
+        }
 
         switch mood {
         case .chill:
@@ -100,8 +118,8 @@ enum Pet {
         return px
     }
 
-    static func image(_ mood: Mood, frame: Int, scale: CGFloat) -> NSImage {
-        let px = pixels(mood, frame: frame)
+    static func image(_ mood: Mood, frame: Int, scale: CGFloat, level: Int = 1) -> NSImage {
+        let px = pixels(mood, frame: frame, level: level)
         let img = NSImage(size: NSSize(width: CGFloat(width) * scale, height: CGFloat(height) * scale),
                           flipped: true) { _ in
             NSGraphicsContext.current?.shouldAntialias = false
