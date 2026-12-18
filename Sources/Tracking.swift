@@ -3,6 +3,7 @@
 
 import Foundation
 import UserNotifications
+import AppKit
 
 struct EndedPeriod {
     let level: Severity
@@ -58,22 +59,30 @@ enum Notifier {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    static func send(_ title: String, _ body: String) {
+    static func send(_ title: String, _ body: String, silent: Bool = false) {
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = body
-        c.sound = .default
+        c.sound = silent ? nil : .default
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
     }
 
     /// Alerts once per period when a limit first crosses warning, critical or 100%,
-    /// and when a maxed-out limit resets.
-    static func handle(_ events: [WindowEvent], extraEnabled: Bool) {
+    /// and when a limit that got to warning or beyond resets. With `alarm` on, hitting
+    /// a limit and getting it back also sound an alarm instead of the usual chime.
+    static func handle(_ events: [WindowEvent], extraEnabled: Bool, alarm: Bool) {
+        var sound: Alarm.Kind?
         for e in events {
             let w = e.window
-            if e.justReset {
-                send("\(w.label) limit reset", "You're good to go — now at \(Int(w.utilization.rounded()))%.")
+            if let ended = e.ended, ended.level >= .warning,
+               e.justReset || w.id != "seven_day" {   // the weekly report card covers ordinary week resets
+                let was = ended.util.map { " (it was at \(Int($0.rounded()))%)" } ?? ""
+                send("\(w.label) limit reset",
+                     e.justReset ? "You're good to go — now at \(Int(w.utilization.rounded()))%."
+                                 : "Fresh again\(was).",
+                     silent: alarm)
+                sound = sound ?? .reset
             }
             guard e.level > e.previousLevel else { continue }
             let pct = Int(w.utilization.rounded())
@@ -81,10 +90,27 @@ enum Notifier {
             switch e.level {
             case .maxed:
                 send("\(w.label) limit reached",
-                     (extraEnabled ? "Extra usage credits will be used until it resets. " : "") + reset)
+                     (extraEnabled ? "Extra usage credits will be used until it resets. " : "") + reset,
+                     silent: alarm)
+                sound = .limit
             case .critical: send("\(w.label) at \(pct)%", "Close to the limit. \(reset)")
             case .warning: send("\(w.label) at \(pct)%", reset)
             case .normal: break
+            }
+        }
+        if alarm, let sound { Alarm.play(sound) }
+    }
+}
+
+/// A short, repeated system sound that's harder to miss than a notification chime.
+enum Alarm {
+    enum Kind { case limit, reset }
+
+    static func play(_ kind: Kind) {
+        let (name, times) = kind == .limit ? ("Sosumi", 3) : ("Glass", 2)
+        for i in 0..<times {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.9) {
+                (NSSound(named: name)?.copy() as? NSSound)?.play()
             }
         }
     }

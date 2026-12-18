@@ -32,6 +32,9 @@ final class UsageStore: ObservableObject {
 
     var theme: Theme { Theme.get(themeID) }
     @Published var tab: PanelTab = .now
+    @Published var alarmSound: Bool = UserDefaults.standard.object(forKey: "alarmSound") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(alarmSound, forKey: "alarmSound") }
+    }
     private var hotKey: HotKey?
     @Published var hotKeyEnabled: Bool = UserDefaults.standard.object(forKey: "hotKey") as? Bool ?? true {
         didSet { UserDefaults.standard.set(hotKeyEnabled, forKey: "hotKey"); applyHotKey() }
@@ -76,16 +79,33 @@ final class UsageStore: ObservableObject {
 
     private var timers: [Timer] = []
     private var lastResetRefresh: Date?
-    static let interval: TimeInterval = 300   // 5 minutes; be gentle with the endpoint
+    private var lastAttempt: Date?
+
+    /// How often to check: every 5 minutes normally, faster as a limit gets close,
+    /// so alerts land on time. Gentle with the endpoint: never more than once a minute.
+    var refreshInterval: TimeInterval {
+        if error != nil { return 300 }
+        var i: TimeInterval = 300
+        for w in windows {
+            if w.utilization >= 100 {
+                // Nothing changes until it resets (the tick catches that), unless credits are draining.
+                if extra?.enabled == true { i = min(i, 120) }
+            } else if w.utilization >= thresholds.critical {
+                i = min(i, 60)
+            } else if w.utilization >= thresholds.warning {
+                i = min(i, 120)
+            }
+        }
+        if let s = sessionFullIn, s < 30 * 60 { i = min(i, 60) }
+        return i
+    }
 
     init() {
         Notifier.requestPermission()
         applyHotKey()
         Task { await refresh() }
-        timers.append(Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
-            Task { await self?.refresh() }
-        })
-        // Keeps the countdown current, and refreshes right after a maxed-out limit resets.
+        // Keeps the countdown current, refreshes on the adaptive schedule,
+        // and right after a limit that was near or at 100% resets.
         timers.append(Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         })
@@ -97,17 +117,21 @@ final class UsageStore: ObservableObject {
 
     private func tick() {
         now = Date()
+        guard !loading else { return }
         let resetPassed = windows.contains {
-            $0.utilization >= 100 && ($0.resetsAt.map { $0.addingTimeInterval(30) <= now } ?? false)
+            $0.utilization >= thresholds.warning && ($0.resetsAt.map { $0.addingTimeInterval(30) <= now } ?? false)
         }
         if resetPassed, lastResetRefresh.map({ now.timeIntervalSince($0) > 120 }) ?? true {
             lastResetRefresh = now
+            Task { await refresh() }
+        } else if now.timeIntervalSince(lastAttempt ?? .distantPast) >= refreshInterval - 5 {
             Task { await refresh() }
         }
     }
 
     func refresh() async {
         loading = true
+        lastAttempt = Date()
         defer { loading = false }
         do {
             let r = try await UsageAPI.fetch()
@@ -118,7 +142,7 @@ final class UsageStore: ObservableObject {
             now = Date()
 
             let events = Tracker.update(windows: r.windows, thresholds: r.thresholds)
-            Notifier.handle(events, extraEnabled: r.extra?.enabled ?? false)
+            Notifier.handle(events, extraEnabled: r.extra?.enabled ?? false, alarm: alarmSound)
             if events.contains(where: { $0.justReset }) { lastResetAt = Date() }
 
             let fresh = Achievements.evaluate(events, extra: r.extra, breakdown: r.breakdown)
@@ -143,6 +167,7 @@ final class UsageStore: ObservableObject {
             }
             history.record(r.windows)
             notifyForecast()
+            notifySessionPace()
             await scanProjects()
             if let dir = ProcessInfo.processInfo.environment["CUB_SNAPSHOT_DIR"] {
                 if report == nil { report = await previewReport() }
@@ -220,6 +245,18 @@ final class UsageStore: ObservableObject {
         UserDefaults.standard.set(period, forKey: key)
         Notifier.send("Heads up: weekly limit by \(weekdayTime(d))",
                       "At your pace over the last day you'll run out before it resets \(weekdayTime(reset)).")
+    }
+
+    /// One heads-up per session when the last hour's pace fills it within 15 minutes.
+    private func notifySessionPace() {
+        guard let w = sessionWindow, w.utilization < 100, let reset = w.resetsAt,
+              let left = sessionFullIn, left <= 15 * 60, reset.timeIntervalSince(now) > left else { return }
+        let key = "sessionPace.notified", period = String(Int(reset.timeIntervalSince1970 / 600))
+        guard UserDefaults.standard.string(forKey: key) != period else { return }
+        UserDefaults.standard.set(period, forKey: key)
+        let mins = max(1, Int((left / 60).rounded()))
+        Notifier.send("Session limit in ~\(mins) min",
+                      "That's at your pace over the last hour. \(resetText(reset).capitalizedFirst).")
     }
 
     // MARK: Derived state
@@ -712,6 +749,7 @@ struct UsagePanel: View {
                     Toggle("Show \(Pet.name) in menu bar", isOn: $store.petInMenuBar)
                     Toggle("Open with \(HotKey.display)" + (store.hotKeyFailed ? " (in use by another app)" : ""),
                            isOn: $store.hotKeyEnabled)
+                    Toggle("Alarm sound at 100% and on reset", isOn: $store.alarmSound)
                     Toggle("Launch at login", isOn: Binding(get: { store.launchAtLogin },
                                                             set: { store.setLaunchAtLogin($0) }))
                 } label: {
@@ -738,8 +776,13 @@ struct UsagePanel: View {
             Divider().overlay(theme.track)
             HStack {
                 if let t = store.lastUpdated {
-                    Text("Updated \(t.formatted(date: .omitted, time: .shortened))")
-                        .font(theme.font(10)).foregroundStyle(theme.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Updated \(t.formatted(date: .omitted, time: .shortened))")
+                        if store.refreshInterval < 300 {
+                            Text("every \(Int(store.refreshInterval / 60))m")
+                        }
+                    }
+                    .font(theme.font(10)).foregroundStyle(theme.secondary).lineLimit(1)
                 }
                 Spacer()
                 Button("Refresh") { Task { await store.refresh() } }
