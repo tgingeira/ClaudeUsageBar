@@ -13,13 +13,20 @@ struct Sample: Codable {
 
 final class History {
     private(set) var samples: [Sample] = []
-    private let url: URL
+    private let url: URL?
+
+    /// In-memory history for demo renders: never read from or written to disk.
+    init(demo: [Sample]) {
+        samples = demo
+        url = nil
+    }
 
     init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ClaudeUsageBar", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        url = dir.appendingPathComponent("history.json")
+        let url = dir.appendingPathComponent("history.json")
+        self.url = url
         if let data = try? Data(contentsOf: url), let s = try? JSONDecoder().decode([Sample].self, from: data) {
             samples = s
         }
@@ -34,7 +41,7 @@ final class History {
                               fiveReset: five?.resetsAt, weekReset: week?.resetsAt,
                               credits: extra?.enabled == true ? extra?.used : nil))
         samples.removeAll { now.timeIntervalSince($0.t) > 14 * 86400 }
-        if let data = try? JSONEncoder().encode(samples) { try? data.write(to: url, options: .atomic) }
+        if let url, let data = try? JSONEncoder().encode(samples) { try? data.write(to: url, options: .atomic) }
     }
 
     /// Extra-usage credits spent between two times: the rises between saved readings, starting

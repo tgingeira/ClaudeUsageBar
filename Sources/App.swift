@@ -6,6 +6,11 @@ import AppKit
 import Charts
 import ServiceManagement
 
+/// True when drawing the panel to PNG files (snapshot or docs mode), where native
+/// controls can't be rendered and get drawn by hand instead.
+let isRenderingImages = ProcessInfo.processInfo.environment["CUB_SNAPSHOT_DIR"] != nil
+    || ProcessInfo.processInfo.environment["CUB_DOCS_DIR"] != nil
+
 // MARK: - Store
 
 @MainActor
@@ -76,7 +81,7 @@ final class UsageStore: ObservableObject {
     @Published var streak = Leveling.streak
     @Published var lastGain = Leveling.lastGain
     var levelInfo: LevelInfo { Leveling.info(xp) }
-    let history = History()
+    let history: History
     private let scanner = LogScanner()
 
     private var timers: [Timer] = []
@@ -103,6 +108,14 @@ final class UsageStore: ObservableObject {
     }
 
     init() {
+        // Docs mode: made-up data, no network, no saved state touched. Renders images and quits.
+        if let dir = ProcessInfo.processInfo.environment["CUB_DOCS_DIR"] {
+            history = History(demo: DemoData.samples())
+            DemoData.apply(.normal, to: self)
+            Task { @MainActor in DocsRenderer.render(self, to: dir) }
+            return
+        }
+        history = History()
         Notifier.requestPermission()
         Leveling.refundShameBadges()
         xp = Leveling.xp
@@ -711,6 +724,7 @@ struct UsagePanel: View {
     @ObservedObject var store: UsageStore
     var themeOverride: ThemeID? = nil
     var tabOverride: PanelTab? = nil
+    var schemeOverride: ColorScheme? = nil
 
     @ViewBuilder
     private func nowTab(_ theme: Theme) -> some View {
@@ -785,7 +799,10 @@ struct UsagePanel: View {
                         .font(theme.font(11)).foregroundStyle(theme.secondary)
                 }
                 Spacer()
-                if store.loading { ProgressView().controlSize(.small) }
+                if store.loading && !isRenderingImages { ProgressView().controlSize(.small) }
+                if isRenderingImages {
+                    Image(systemName: "gearshape").foregroundStyle(theme.secondary)
+                } else {
                 Menu {
                     Picker("Theme", selection: $store.themeID) {
                         ForEach(ThemeID.allCases) { Text($0.name).tag($0) }
@@ -804,6 +821,7 @@ struct UsagePanel: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                }
             }
 
             if let note = store.loginItemNote {
@@ -841,7 +859,7 @@ struct UsagePanel: View {
         .padding(14)
         .frame(width: 320)
         .background(theme.background ?? .clear)
-        .environment(\.colorScheme, theme.colorScheme ?? systemScheme)
+        .environment(\.colorScheme, theme.colorScheme ?? schemeOverride ?? systemScheme)
     }
 
     private var systemScheme: ColorScheme {

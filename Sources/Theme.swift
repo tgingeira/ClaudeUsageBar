@@ -172,7 +172,19 @@ struct ThemedBar: View {
         let f = min(max(fraction, 0), 1)
         switch theme.bar {
         case .native:
-            ProgressView(value: f).tint(color)
+            if isRenderingImages {
+                // ImageRenderer can't draw native controls; this matches the system bar's look.
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.secondary.opacity(0.22))
+                        Capsule().fill(color).frame(width: g.size.width * f)
+                    }
+                }
+                .frame(height: 6)
+                .padding(.vertical, 1)
+            } else {
+                ProgressView(value: f).tint(color)
+            }
         case .ascii:
             let cells = 30, n = Int((f * Double(cells)).rounded())
             Text("[" + String(repeating: "█", count: n) + String(repeating: "░", count: cells - n) + "]")
