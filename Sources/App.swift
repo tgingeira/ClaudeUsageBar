@@ -3,6 +3,7 @@
 
 import SwiftUI
 import AppKit
+import Charts
 
 // MARK: - Store
 
@@ -29,6 +30,9 @@ final class UsageStore: ObservableObject {
     }
 
     var theme: Theme { Theme.get(themeID) }
+    @Published var projectReport: ProjectReport?
+    let history = History()
+    private let scanner = LogScanner()
 
     private var timers: [Timer] = []
     private var lastResetRefresh: Date?
@@ -83,6 +87,9 @@ final class UsageStore: ObservableObject {
                 if let a = Achievements.byID[id] { Notifier.send("🏆 Achievement unlocked: \(a.name)", a.detail) }
             }
             if !fresh.isEmpty { UserDefaults.standard.set(unlocked, forKey: "achievements") }
+            history.record(r.windows)
+            notifyForecast()
+            await scanProjects()
             if let dir = ProcessInfo.processInfo.environment["CUB_SNAPSHOT_DIR"] { snapshot(to: dir) }
         } catch {
             self.error = error.localizedDescription
@@ -112,7 +119,40 @@ final class UsageStore: ObservableObject {
         NSApp.terminate(nil)
     }
 
+    private func scanProjects() async {
+        let since = weekWindow?.resetsAt?.addingTimeInterval(-7 * 86400) ?? Date().addingTimeInterval(-7 * 86400)
+        let scanner = self.scanner
+        projectReport = await Task.detached(priority: .utility) { scanner.scan(since: since) }.value
+    }
+
+    /// One heads-up per week when the forecast says you'll run out before the reset.
+    private func notifyForecast() {
+        guard let w = weekWindow, w.utilization >= 30, case .hit(let d)? = weeklyForecast,
+              let reset = w.resetsAt else { return }
+        let key = "forecast.notified", period = String(Int(reset.timeIntervalSince1970 / 3600))
+        guard UserDefaults.standard.string(forKey: key) != period else { return }
+        UserDefaults.standard.set(period, forKey: key)
+        Notifier.send("Heads up: weekly limit by \(weekdayTime(d))",
+                      "At your pace over the last day you'll run out before it resets \(weekdayTime(reset)).")
+    }
+
     // MARK: Derived state
+
+    var weekWindow: LimitWindow? { windows.first { $0.id == "seven_day" } }
+    var sessionWindow: LimitWindow? { windows.first { $0.id == "five_hour" } }
+    var weeklyForecast: WeeklyForecast? { Forecaster.weekly(weekWindow, history: history.samples, now: now) }
+    var sessionFullIn: TimeInterval? { Forecaster.sessionFullIn(sessionWindow, history: history.samples, now: now) }
+
+    /// Weekly % over the current week: 0 at the start, every saved reading, and now.
+    var weekPoints: [ChartPoint] {
+        guard let w = weekWindow, let reset = w.resetsAt else { return [] }
+        let start = reset.addingTimeInterval(-7 * 86400)
+        var pts = [ChartPoint(t: start, v: 0)]
+        pts += history.samples.filter { samePeriod($0.weekReset, reset) && $0.t > start }
+            .compactMap { s in s.week.map { ChartPoint(t: s.t, v: $0) } }
+        if (pts.last?.t ?? .distantPast) < now.addingTimeInterval(-60) { pts.append(ChartPoint(t: now, v: w.utilization)) }
+        return pts
+    }
 
     /// The maxed-out limit that resets last, i.e. the one you're actually waiting on.
     var blockingWindow: LimitWindow? {
@@ -273,6 +313,100 @@ struct AchievementShelf: View {
     }
 }
 
+struct ChartPoint: Identifiable {
+    let t: Date
+    let v: Double
+    var id: Date { t }
+}
+
+struct WeekChart: View {
+    let theme: Theme
+    let points: [ChartPoint]
+    let start: Date
+    let end: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(theme.chartTitle).font(theme.font(11)).foregroundStyle(theme.secondary)
+            Chart {
+                LineMark(x: .value("Time", start), y: .value("Used", 0), series: .value("Line", "Even pace"))
+                    .foregroundStyle(theme.secondary.opacity(0.7))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                LineMark(x: .value("Time", end), y: .value("Used", 100), series: .value("Line", "Even pace"))
+                    .foregroundStyle(theme.secondary.opacity(0.7))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                ForEach(points) { p in
+                    LineMark(x: .value("Time", p.t), y: .value("Used", p.v), series: .value("Line", "You"))
+                        .foregroundStyle(theme.normal)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
+                }
+                if let last = points.last {
+                    PointMark(x: .value("Time", last.t), y: .value("Used", last.v))
+                        .foregroundStyle(theme.normal).symbolSize(30)
+                }
+            }
+            .chartXScale(domain: start...end)
+            .chartYScale(domain: 0...100)
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .day)) { _ in
+                    AxisGridLine().foregroundStyle(theme.track)
+                    AxisValueLabel(format: .dateTime.weekday(.narrow)).foregroundStyle(theme.secondary)
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: [0, 50, 100]) { v in
+                    AxisGridLine().foregroundStyle(theme.track)
+                    AxisValueLabel { Text("\(v.as(Int.self) ?? 0)%") }.foregroundStyle(theme.secondary)
+                }
+            }
+            .frame(height: 80)
+        }
+    }
+}
+
+struct ProjectsSection: View {
+    let theme: Theme
+    let report: ProjectReport
+
+    var body: some View {
+        let top = Array(report.projects.prefix(5))
+        let other = report.projects.dropFirst(5).reduce(0) { $0 + $1.share }
+        VStack(alignment: .leading, spacing: 4) {
+            Text(theme.projectsTitle).font(theme.font(11)).foregroundStyle(theme.secondary)
+                .help("Estimated from Claude Code's local session logs: token counts weighted by model price. Doesn't include chats or Claude Code on other devices.")
+            Chart(report.days) { d in
+                BarMark(x: .value("Day", d.id, unit: .day), y: .value("Usage", d.weight))
+                    .foregroundStyle(theme.normal.opacity(Calendar.current.isDateInToday(d.id) ? 1 : 0.6))
+            }
+            .chartYAxis(.hidden)
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .day)) { _ in
+                    AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true).foregroundStyle(theme.secondary)
+                }
+            }
+            .frame(height: 36)
+            ForEach(top) { p in shareRow(p.name, p.share) }
+            if other > 0.005 { shareRow("Other", other) }
+        }
+    }
+
+    private func shareRow(_ name: String, _ share: Double) -> some View {
+        HStack(spacing: 8) {
+            Text(name).font(theme.font(11)).lineLimit(1).truncationMode(.middle)
+                .frame(width: 130, alignment: .leading)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(theme.track)
+                    Capsule().fill(theme.normal).frame(width: max(2, g.size.width * share))
+                }
+            }
+            .frame(height: 4)
+            Text("\(Int((share * 100).rounded()))%").font(theme.font(11)).monospacedDigit()
+                .frame(width: 34, alignment: .trailing)
+        }
+    }
+}
+
 struct UsagePanel: View {
     @ObservedObject var store: UsageStore
     var themeOverride: ThemeID? = nil
@@ -311,8 +445,15 @@ struct UsagePanel: View {
             }
 
             ForEach(store.windows) { w in
+                let suffix = w.id == "seven_day" ? theme.forecastSuffix(weekly: store.weeklyForecast)
+                    : w.id == "five_hour" ? theme.forecastSuffix(sessionFullIn: store.sessionFullIn) : ""
                 UsageRow(theme: theme, label: theme.label(w), utilization: w.utilization,
-                         severity: severity(w.utilization, store.thresholds), detail: theme.detail(w))
+                         severity: severity(w.utilization, store.thresholds), detail: theme.detail(w) + suffix)
+            }
+
+            if let w = store.weekWindow, let reset = w.resetsAt {
+                WeekChart(theme: theme, points: store.weekPoints,
+                          start: reset.addingTimeInterval(-7 * 86400), end: reset)
             }
 
             let rows = store.breakdown.filter { $0.percentOfLimit > 0 }
@@ -327,6 +468,10 @@ struct UsagePanel: View {
                         }
                     }
                 }
+            }
+
+            if let report = store.projectReport, report.total > 0 {
+                ProjectsSection(theme: theme, report: report)
             }
 
             if let x = store.extra {

@@ -42,6 +42,38 @@ struct Theme {
     /// RPG bars show what's left (HP), not what's used.
     let showsRemaining: Bool
 
+    var chartTitle: String {
+        switch id {
+        case .terminal: return "# weekly_all vs pace"
+        case .rpg: return "HP LOST THIS WEEK"
+        default: return "This week vs. even pace"
+        }
+    }
+
+    var projectsTitle: String {
+        switch id {
+        case .terminal: return "# claude_code --by-project"
+        case .rpg: return "BATTLES BY REALM"
+        default: return "Claude Code by project"
+        }
+    }
+
+    func forecastSuffix(weekly f: WeeklyForecast?) -> String {
+        switch f {
+        case .finish(let p)?:
+            return id == .rpg ? " · ends with ~\(Int(max(0, 100 - p).rounded()))% HP"
+                              : " · on pace for ~\(Int(p.rounded()))%"
+        case .hit(let d)?:
+            return id == .rpg ? " · KO \(weekdayTime(d)) at this rate" : " · limit \(weekdayTime(d)) at this pace"
+        case nil: return ""
+        }
+    }
+
+    func forecastSuffix(sessionFullIn s: TimeInterval?) -> String {
+        guard let s else { return "" }
+        return id == .rpg ? " · exhausted in ~\(shortDuration(s))" : " · full in ~\(shortDuration(s)) at this pace"
+    }
+
     func font(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: design)
     }

@@ -1,0 +1,95 @@
+// Keeps every usage reading (14 days) so the app can chart the week and forecast where you'll land.
+
+import Foundation
+
+struct Sample: Codable {
+    let t: Date
+    let five: Double?
+    let week: Double?
+    let fiveReset: Date?
+    let weekReset: Date?
+}
+
+final class History {
+    private(set) var samples: [Sample] = []
+    private let url: URL
+
+    init() {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ClaudeUsageBar", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        url = dir.appendingPathComponent("history.json")
+        if let data = try? Data(contentsOf: url), let s = try? JSONDecoder().decode([Sample].self, from: data) {
+            samples = s
+        }
+    }
+
+    func record(_ windows: [LimitWindow], at now: Date = Date()) {
+        // A manual refresh right after an automatic one replaces it rather than piling up.
+        if let last = samples.last, now.timeIntervalSince(last.t) < 60 { samples.removeLast() }
+        let five = windows.first { $0.id == "five_hour" }
+        let week = windows.first { $0.id == "seven_day" }
+        samples.append(Sample(t: now, five: five?.utilization, week: week?.utilization,
+                              fiveReset: five?.resetsAt, weekReset: week?.resetsAt))
+        samples.removeAll { now.timeIntervalSince($0.t) > 14 * 86400 }
+        if let data = try? JSONEncoder().encode(samples) { try? data.write(to: url, options: .atomic) }
+    }
+}
+
+func samePeriod(_ a: Date?, _ b: Date?) -> Bool {
+    guard let a, let b else { return false }
+    return abs(a.timeIntervalSince(b)) < 300
+}
+
+enum WeeklyForecast {
+    case finish(Double)   // projected % at reset
+    case hit(Date)        // when the limit will be reached
+}
+
+enum Forecaster {
+    /// Projects the weekly limit from the last ~24h of readings (a full day smooths out sleep and
+    /// work hours), falling back to the average since the week started.
+    static func weekly(_ w: LimitWindow?, history: [Sample], now: Date = Date()) -> WeeklyForecast? {
+        guard let w, let reset = w.resetsAt, w.utilization < 100 else { return nil }
+        let hoursLeft = reset.timeIntervalSince(now) / 3600
+        let start = reset.addingTimeInterval(-7 * 86400)
+        guard hoursLeft > 0.5 else { return nil }
+
+        let inPeriod = history.filter { samePeriod($0.weekReset, reset) && $0.week != nil }
+        let rate: Double   // percent per hour
+        if let base = inPeriod.last(where: { $0.t <= now.addingTimeInterval(-20 * 3600) }), let u = base.week {
+            rate = max(0, (w.utilization - u) / (now.timeIntervalSince(base.t) / 3600))
+        } else {
+            let elapsed = now.timeIntervalSince(start) / 3600
+            guard elapsed > 1 else { return nil }
+            rate = w.utilization / elapsed
+        }
+        let projected = w.utilization + rate * hoursLeft
+        if projected >= 100, rate > 0 {
+            let hit = now.addingTimeInterval((100 - w.utilization) / rate * 3600)
+            if hit < reset { return .hit(hit) }
+        }
+        return .finish(min(projected, 100))
+    }
+
+    /// How long until the session limit fills at the pace of the last hour, when that's before it resets.
+    static func sessionFullIn(_ w: LimitWindow?, history: [Sample], now: Date = Date()) -> TimeInterval? {
+        guard let w, let reset = w.resetsAt, w.utilization < 100 else { return nil }
+        let recent = history.filter {
+            samePeriod($0.fiveReset, reset) && $0.five != nil
+                && $0.t >= now.addingTimeInterval(-3600) && $0.t <= now.addingTimeInterval(-8 * 60)
+        }
+        guard let base = recent.first, let u = base.five else { return nil }
+        let minutes = now.timeIntervalSince(base.t) / 60
+        let rate = (w.utilization - u) / minutes    // percent per minute
+        guard rate > 0.05 else { return nil }
+        let secs = (100 - w.utilization) / rate * 60
+        return now.addingTimeInterval(secs) < reset ? secs : nil
+    }
+}
+
+func weekdayTime(_ d: Date) -> String {
+    let f = DateFormatter()
+    f.setLocalizedDateFormatFromTemplate("EEEjmm")
+    return f.string(from: d)
+}
