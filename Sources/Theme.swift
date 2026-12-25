@@ -8,7 +8,7 @@ extension Color {
 }
 
 enum ThemeID: String, CaseIterable, Identifiable {
-    case minimal, terminal, rpg, terracotta
+    case minimal, terminal, rpg, terracotta, synthwave, newspaper, bubblegum, forest, ocean
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -16,11 +16,16 @@ enum ThemeID: String, CaseIterable, Identifiable {
         case .terminal: return "Terminal"
         case .rpg: return "8-bit RPG"
         case .terracotta: return "Terracotta"
+        case .synthwave: return "Synthwave"
+        case .newspaper: return "Newspaper"
+        case .bubblegum: return "Bubblegum"
+        case .forest: return "Forest"
+        case .ocean: return "Ocean"
         }
     }
 }
 
-enum BarStyle { case native, ascii, pixel, soft }
+enum BarStyle { case native, ascii, pixel, soft, neon, ink, bubbles, leaves, wave }
 
 struct Theme {
     let id: ThemeID
@@ -41,6 +46,8 @@ struct Theme {
     let achievementsTitle: String
     /// RPG bars show what's left (HP), not what's used.
     let showsRemaining: Bool
+
+    var squareCorners: Bool { id == .rpg || id == .newspaper }
 
     var chartTitle: String {
         switch id {
@@ -159,6 +166,41 @@ struct Theme {
                          track: Color(hex: 0xE6DACB), badge: Color(hex: 0xC96442), colorScheme: .light,
                          title: "Claude usage", breakdownTitle: "Weekly limit used by",
                          achievementsTitle: "Achievements", showsRemaining: false)
+        case .synthwave:
+            return Theme(id: id, background: Color(hex: 0x1A0B2E), foreground: Color(hex: 0xF7E8FF),
+                         secondary: Color(hex: 0xB08CD9), design: .default, titleDesign: .monospaced, bar: .neon,
+                         normal: Color(hex: 0x2DE2F5), warning: Color(hex: 0xFFB13B), critical: Color(hex: 0xFF3B5C),
+                         track: Color(hex: 0x3A1D5C), badge: Color(hex: 0xFF4FD8), colorScheme: .dark,
+                         title: "CLAUDE//WAVE", breakdownTitle: "Weekly limit, by channel",
+                         achievementsTitle: "High scores", showsRemaining: false)
+        case .newspaper:
+            return Theme(id: id, background: Color(hex: 0xF4F1E8), foreground: Color(hex: 0x1A1A1A),
+                         secondary: Color(hex: 0x6B675E), design: .serif, titleDesign: .serif, bar: .ink,
+                         normal: Color(hex: 0x1A1A1A), warning: Color(hex: 0xA86B00), critical: Color(hex: 0xB3261E),
+                         track: Color(hex: 0xD9D4C6), badge: Color(hex: 0x1A1A1A), colorScheme: .light,
+                         title: "The Claude Times", breakdownTitle: "Weekly limit, by section",
+                         achievementsTitle: "Honours", showsRemaining: false)
+        case .bubblegum:
+            return Theme(id: id, background: Color(hex: 0xFFE9F3), foreground: Color(hex: 0x6B2A4F),
+                         secondary: Color(hex: 0xA0587F), design: .rounded, titleDesign: .rounded, bar: .bubbles,
+                         normal: Color(hex: 0xE0488F), warning: Color(hex: 0xE88A1A), critical: Color(hex: 0xD6244A),
+                         track: Color(hex: 0xFFCFE2), badge: Color(hex: 0x9B6BDF), colorScheme: .light,
+                         title: "claude usage ♡", breakdownTitle: "Weekly limit used by",
+                         achievementsTitle: "Sticker book", showsRemaining: false)
+        case .forest:
+            return Theme(id: id, background: Color(hex: 0x1C2A1E), foreground: Color(hex: 0xEDE6D0),
+                         secondary: Color(hex: 0xA3B08F), design: .rounded, titleDesign: .serif, bar: .leaves,
+                         normal: Color(hex: 0x8CC06B), warning: Color(hex: 0xE3B04B), critical: Color(hex: 0xE0604C),
+                         track: Color(hex: 0x32452F), badge: Color(hex: 0xE3B04B), colorScheme: .dark,
+                         title: "Claude Grove", breakdownTitle: "Weekly limit, by branch",
+                         achievementsTitle: "Foraged so far", showsRemaining: false)
+        case .ocean:
+            return Theme(id: id, background: Color(hex: 0x06283D), foreground: Color(hex: 0xDFF6FF),
+                         secondary: Color(hex: 0x86B5C9), design: .default, titleDesign: .rounded, bar: .wave,
+                         normal: Color(hex: 0x47C9E0), warning: Color(hex: 0xFFC95C), critical: Color(hex: 0xFF6B5E),
+                         track: Color(hex: 0x12435C), badge: Color(hex: 0xFFD98A), colorScheme: .dark,
+                         title: "Claude Tides", breakdownTitle: "Weekly limit, by current",
+                         achievementsTitle: "Treasure", showsRemaining: false)
         }
     }
 }
@@ -206,6 +248,75 @@ struct ThemedBar: View {
                 }
             }
             .frame(height: 8)
+        case .neon:
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(theme.track)
+                    Capsule().fill(LinearGradient(colors: [theme.badge, color], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: f == 0 ? 0 : max(6, g.size.width * f))
+                        .shadow(color: color.opacity(0.9), radius: 4)
+                }
+            }
+            .frame(height: 6)
+            .padding(.vertical, 2)
+        case .ink:
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Hatching().stroke(theme.secondary.opacity(0.5), lineWidth: 0.75).clipped()
+                    Rectangle().fill(color).frame(width: g.size.width * f)
+                }
+                .overlay(Rectangle().stroke(theme.foreground, lineWidth: 1))
+            }
+            .frame(height: 9)
+        case .bubbles:
+            segments(20, f) { on in Circle().fill(on ? color : theme.track) }
+                .frame(height: 11)
+        case .leaves:
+            segments(18, f) { on in
+                Image(systemName: "leaf.fill").resizable().scaledToFit().foregroundStyle(on ? color : theme.track)
+            }
+            .frame(height: 11)
+        case .wave:
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Wave().fill(theme.track)
+                    Wave().fill(color).mask(alignment: .leading) { Rectangle().frame(width: g.size.width * f) }
+                }
+            }
+            .frame(height: 11)
+        }
+    }
+
+    private func segments<V: View>(_ cells: Int, _ f: Double, @ViewBuilder _ cell: @escaping (Bool) -> V) -> some View {
+        let n = Int((f * Double(cells)).rounded())
+        return HStack(spacing: 3) {
+            ForEach(0..<cells, id: \.self) { i in cell(i < n).frame(maxWidth: .infinity) }
+        }
+    }
+}
+
+/// Diagonal pen strokes.
+private struct Hatching: Shape {
+    func path(in r: CGRect) -> Path {
+        Path { p in
+            for x in stride(from: r.minX - r.height, to: r.maxX, by: 5) {
+                p.move(to: CGPoint(x: x, y: r.maxY))
+                p.addLine(to: CGPoint(x: x + r.height, y: r.minY))
+            }
+        }
+    }
+}
+
+/// A strip of water with a rippling surface.
+private struct Wave: Shape {
+    func path(in r: CGRect) -> Path {
+        Path { p in
+            p.move(to: CGPoint(x: r.minX, y: r.maxY))
+            for x in stride(from: r.minX, through: r.maxX, by: 1) {
+                p.addLine(to: CGPoint(x: x, y: r.minY + 2.5 + 2.5 * sin(x / 18 * 2 * .pi)))
+            }
+            p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+            p.closeSubpath()
         }
     }
 }

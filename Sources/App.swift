@@ -56,6 +56,21 @@ final class UsageStore: ObservableObject {
         if hotKeyFailed { NSLog("ClaudeUsageBar: couldn't register \(HotKey.display)") }
     }
 
+    private var floatingBitController: FloatingBitController?
+    @Published var floatingBit: Bool = UserDefaults.standard.bool(forKey: "floatingBit") {
+        didSet { UserDefaults.standard.set(floatingBit, forKey: "floatingBit"); applyFloatingBit() }
+    }
+
+    private func applyFloatingBit() {
+        guard !isRenderingImages else { return }
+        if floatingBit {
+            if floatingBitController == nil { floatingBitController = FloatingBitController(store: self) }
+            floatingBitController?.show()
+        } else {
+            floatingBitController?.hide()
+        }
+    }
+
     @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
     @Published var loginItemNote: String?
 
@@ -120,6 +135,7 @@ final class UsageStore: ObservableObject {
         Leveling.refundShameBadges()
         xp = Leveling.xp
         applyHotKey()
+        DispatchQueue.main.async { [weak self] in self?.applyFloatingBit() }   // once NSApp is ready
         Task { await refresh() }
         // Keeps the countdown current, refreshes on the adaptive schedule,
         // and right after a limit that was near or at 100% resets.
@@ -224,7 +240,7 @@ final class UsageStore: ObservableObject {
             }
         }
         write(HStack(spacing: 3) {
-            Image(nsImage: Pet.image(mood, frame: 1, scale: 1, level: levelInfo.level))
+            Image(nsImage: Pet.image(mood, frame: 1, scale: 1, level: levelInfo.level, theme: themeID))
             Text(menuBarTitle).font(.system(size: 13)).monospacedDigit()
         }.padding(6).background(Color(nsColor: .windowBackgroundColor)), "menubar.png")
         NSApp.terminate(nil)
@@ -443,7 +459,7 @@ struct PetCard: View {
         let text = store.moodText
         HStack(spacing: 12) {
             let lv = store.levelInfo
-            Image(nsImage: Pet.image(store.mood, frame: store.frame, scale: 3, level: lv.level))
+            Image(nsImage: Pet.image(store.mood, frame: store.frame, scale: 3, level: lv.level, theme: theme.id))
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(text.title).font(theme.font(13, .semibold))
@@ -476,7 +492,7 @@ struct PetCard: View {
             Spacer(minLength: 0)
         }
         .padding(8)
-        .background(RoundedRectangle(cornerRadius: theme.id == .rpg ? 0 : 8).fill(theme.track.opacity(0.6)))
+        .background(RoundedRectangle(cornerRadius: theme.squareCorners ? 0 : 8).fill(theme.track.opacity(0.6)))
     }
 }
 
@@ -586,7 +602,7 @@ struct ReportCardView: View {
                 Text(r.grade)
                     .font(.system(size: 28, weight: .heavy, design: theme.design == .default ? .rounded : theme.design))
                     .frame(width: 44, height: 44)
-                    .background(RoundedRectangle(cornerRadius: theme.id == .rpg ? 0 : 8).fill(gradeColor.opacity(0.2)))
+                    .background(RoundedRectangle(cornerRadius: theme.squareCorners ? 0 : 8).fill(gradeColor.opacity(0.2)))
                     .foregroundStyle(gradeColor)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(r.verdict).font(theme.font(11, .medium)).fixedSize(horizontal: false, vertical: true)
@@ -656,7 +672,7 @@ struct TabBar: View {
                         .font(theme.font(11, on ? .bold : .regular))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: theme.id == .rpg ? 0 : 6)
+                        .background(RoundedRectangle(cornerRadius: theme.squareCorners ? 0 : 6)
                             .fill(on ? theme.normal.opacity(0.22) : Color.clear))
                         .foregroundStyle(on ? theme.normal : theme.secondary)
                         .contentShape(Rectangle())
@@ -665,7 +681,7 @@ struct TabBar: View {
             }
         }
         .padding(3)
-        .background(RoundedRectangle(cornerRadius: theme.id == .rpg ? 0 : 8).fill(theme.track.opacity(0.6)))
+        .background(RoundedRectangle(cornerRadius: theme.squareCorners ? 0 : 8).fill(theme.track.opacity(0.6)))
     }
 }
 
@@ -810,6 +826,7 @@ struct UsagePanel: View {
                     .pickerStyle(.inline)
                     Divider()
                     Toggle("Show \(Pet.name) in menu bar", isOn: $store.petInMenuBar)
+                    Toggle("Show floating \(Pet.name)", isOn: $store.floatingBit)
                     Toggle("Open with \(HotKey.display)" + (store.hotKeyFailed ? " (in use by another app)" : ""),
                            isOn: $store.hotKeyEnabled)
                     Toggle("Alarm sound at 100% and on reset", isOn: $store.alarmSound)
@@ -912,7 +929,8 @@ struct ClaudeUsageBarApp: App {
         } label: {
             HStack(spacing: 3) {
                 Image(nsImage: store.petInMenuBar
-                      ? Pet.image(store.mood, frame: store.frame, scale: 1, level: store.levelInfo.level)
+                      ? Pet.image(store.mood, frame: store.frame, scale: 1, level: store.levelInfo.level,
+                                  theme: store.themeID)
                       : menuBarIcon(store.worstSeverity))
                 Text(store.menuBarTitle).monospacedDigit()
             }

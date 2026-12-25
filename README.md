@@ -34,11 +34,31 @@ Spending extra credits costs 10 XP per unit of currency (€1, $1…), though Bi
 
 ![Bit's moods and levels](docs/images/bit.png)
 
+### Floating Bit
+
+Turn on **Show floating Bit** in the ⚙️ menu to put a larger Bit on your screen, with the same text as the menu bar underneath. It stays on top in every Space, including over full-screen apps.
+
+- **Drag** it anywhere. It remembers its spot.
+- **Click** it to open the panel.
+- **Right-click** it to refresh or hide it.
+
 ## Themes
 
-Four themes: Minimal, Terminal, 8-bit RPG and Terracotta. Pick one from the ⚙️ menu.
+Pick one of nine from the ⚙️ menu. Bit changes with the theme too:
 
-![The four themes](docs/images/themes.png)
+| Theme | Bit is |
+|---|---|
+| Minimal | a blob |
+| Terminal | a little monitor |
+| 8-bit RPG | a slime |
+| Terracotta | a clay pot |
+| Synthwave | an arcade ghost |
+| Newspaper | a mug of coffee |
+| Bubblegum | a bunny |
+| Forest | a mushroom |
+| Ocean | a crab |
+
+![The nine themes](docs/images/themes.png)
 
 ## Notifications and alarms
 

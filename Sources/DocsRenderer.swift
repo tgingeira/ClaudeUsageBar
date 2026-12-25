@@ -136,12 +136,17 @@ enum DocsRenderer {
         .background(LinearGradient(colors: [Color(hex: 0xE9EDF3), Color(hex: 0xD5DCE6)],
                                    startPoint: .top, endPoint: .bottom)), "tabs.png")
 
-        // The four themes.
-        png(HStack(alignment: .top, spacing: 22) {
-            ForEach(ThemeID.allCases) { id in
-                VStack(spacing: 12) {
-                    Text(id.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
-                    PanelCard(store: store, theme: id, tab: .now, scheme: .dark)
+        // The themes, three to a row.
+        let ids = ThemeID.allCases
+        png(VStack(alignment: .leading, spacing: 30) {
+            ForEach(Array(stride(from: 0, to: ids.count, by: 3)), id: \.self) { row in
+                HStack(alignment: .top, spacing: 22) {
+                    ForEach(ids[row..<min(row + 3, ids.count)]) { id in
+                        VStack(spacing: 12) {
+                            Text(id.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
+                            PanelCard(store: store, theme: id, tab: .now, scheme: .dark)
+                        }
+                    }
                 }
             }
         }
