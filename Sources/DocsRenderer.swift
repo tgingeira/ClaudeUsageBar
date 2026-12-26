@@ -180,6 +180,27 @@ enum DocsRenderer {
         .padding(30)
         .background(Color(hex: 0xF2F4F7)), "states.png")
 
+        // Floating Bit in a few situations and themes.
+        store.frame = 1   // eyes open
+        let floating: [(String, Image)] = [(DemoScenario.normal, ThemeID.minimal), (.close, .ocean), (.burning, .forest)]
+            .map { scenario, theme in
+                DemoData.apply(scenario, to: store)
+                return (captions[scenario] ?? "", image(FloatingBitView(store: store, themeOverride: theme)
+                                                            .environment(\.colorScheme, .light)))
+            }
+        store.frame = 0
+        DemoData.apply(.normal, to: store)
+        png(HStack(spacing: 24) {
+            ForEach(floating.indices, id: \.self) { i in
+                VStack(spacing: 14) {
+                    Text(floating[i].0).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                    floating[i].1
+                }
+            }
+        }
+        .padding(.horizontal, 30).padding(.top, 24).padding(.bottom, 6)
+        .background(Wallpaper()), "floating.png")
+
         // Bit: moods and levels.
         let moods: [(Mood, String)] = [(.chill, "Chilling"), (.sweaty, "Sweating"), (.panic, "Panicking"),
                                        (.asleep, "Asleep"), (.waking, "Waking up"), (.broke, "Burning money")]

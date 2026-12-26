@@ -38,6 +38,10 @@ Spending extra credits costs 10 XP per unit of currency (€1, $1…), though Bi
 
 Turn on **Show floating Bit** in the ⚙️ menu to put a larger Bit on your screen. Underneath, it shows your session and weekly usage with a timer to each reset, and the extra-usage credits you've spent this month. It stays on top in every Space, including over full-screen apps.
 
+![Floating Bit with plenty left, close to a limit, and paying with extra credits](docs/images/floating.png)
+
+The credits line is hidden when extra usage is off. If another limit locks you out, such as the weekly Opus one, it gets its own line.
+
 - **Drag** it anywhere. It remembers its spot.
 - **Click** it to open the panel.
 - **Right-click** it to refresh or hide it.
