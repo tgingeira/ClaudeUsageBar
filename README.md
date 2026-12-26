@@ -36,7 +36,7 @@ Spending extra credits costs 10 XP per unit of currency (€1, $1…), though Bi
 
 ### Floating Bit
 
-Turn on **Show floating Bit** in the ⚙️ menu to put a larger Bit on your screen, with the same text as the menu bar underneath. It stays on top in every Space, including over full-screen apps.
+Turn on **Show floating Bit** in the ⚙️ menu to put a larger Bit on your screen. Underneath, it shows your session and weekly usage with a timer to each reset, and the extra-usage credits you've spent this month. It stays on top in every Space, including over full-screen apps.
 
 - **Drag** it anywhere. It remembers its spot.
 - **Click** it to open the panel.

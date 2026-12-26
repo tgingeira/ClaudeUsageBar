@@ -220,8 +220,8 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    /// Debug aid: CUB_SNAPSHOT_DIR=/some/dir renders the panel in every theme plus the
-    /// menu bar label to PNGs after the first refresh, then quits. No screen permissions needed.
+    /// Debug aid: CUB_SNAPSHOT_DIR=/some/dir renders the panel and floating Bit in every
+    /// theme plus the menu bar label to PNGs after the first refresh, then quits. No screen permissions needed.
     private func snapshot(to dir: String) {
         func write<V: View>(_ view: V, _ name: String) {
             let r = ImageRenderer(content: view)
@@ -238,6 +238,8 @@ final class UsageStore: ObservableObject {
                         .background(dark ? Color(white: 0.16) : .white),
                       "panel-\(id.rawValue)-\(tab.rawValue.lowercased()).png")
             }
+            write(FloatingBitView(store: self, themeOverride: id).background(dark ? Color(white: 0.16) : .white),
+                  "floating-\(id.rawValue).png")
         }
         write(HStack(spacing: 3) {
             Image(nsImage: Pet.image(mood, frame: 1, scale: 1, level: levelInfo.level, theme: themeID))
