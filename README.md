@@ -72,6 +72,7 @@ You get a notification when:
 - your session is on pace to fill within 15 minutes
 - the weekly forecast says you'll run out before the reset
 - a session starts costing credits
+- your credit spending this month passes another €25 (change the step or switch it off in the ⚙️ menu)
 - a new weekly report card is ready
 - you unlock an achievement
 

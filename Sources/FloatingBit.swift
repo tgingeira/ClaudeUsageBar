@@ -29,7 +29,7 @@ extension UsageStore {
         if let x = extra, x.enabled, let used = x.used {
             let spent = used >= 0.01
             rows.append(FloatingBitRow(label: "Credits", value: (spent ? "−" : "") + money(used, x.currency),
-                                       severity: creditsDraining ? .critical : spent ? .warning : .normal))
+                                       severity: creditsDraining ? .critical : creditSeverity))
         }
         return rows
     }

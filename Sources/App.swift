@@ -42,6 +42,10 @@ final class UsageStore: ObservableObject {
     @Published var alarmSound: Bool = UserDefaults.standard.object(forKey: "alarmSound") as? Bool ?? true {
         didSet { UserDefaults.standard.set(alarmSound, forKey: "alarmSound") }
     }
+    /// Notify each time this month's credit spending passes another multiple of this; 0 is off.
+    @Published var creditAlertStep: Double = UserDefaults.standard.object(forKey: "creditAlert.step") as? Double ?? 25 {
+        didSet { UserDefaults.standard.set(creditAlertStep, forKey: "creditAlert.step") }
+    }
     private var hotKey: HotKey?
     @Published var hotKeyEnabled: Bool = UserDefaults.standard.object(forKey: "hotKey") as? Bool ?? true {
         didSet { UserDefaults.standard.set(hotKeyEnabled, forKey: "hotKey"); applyHotKey() }
@@ -208,6 +212,7 @@ final class UsageStore: ObservableObject {
             creditsDraining = history.creditsSpent(from: t.addingTimeInterval(-1800), to: t) >= 0.01
             recentCreditSpend = history.creditsSpent(from: t.addingTimeInterval(-3600), to: t)
             notifyCreditSpend()
+            notifyCreditTotal()
             notifyForecast()
             notifySessionPace()
             await scanProjects()
@@ -295,13 +300,17 @@ final class UsageStore: ObservableObject {
 
     var currency: String { extra?.currency ?? "USD" }
 
-    /// Credits spent in the last 7 days; nil when there are none, or when the saved readings
-    /// don't go back far enough to tell.
+    /// Credits spent in the last 7 days; nil when the saved readings don't go back far enough to tell.
     var weekCreditSpend: Double? {
         let from = now.addingTimeInterval(-7 * 86400)
         guard history.hasCreditReading(before: from) else { return nil }
-        let spent = history.creditsSpent(from: from, to: now)
-        return spent >= 0.01 ? spent : nil
+        return history.creditsSpent(from: from, to: now)
+    }
+
+    /// Credits are never "fine" while they're being spent, but a week without spending is.
+    var creditSeverity: Severity {
+        guard (extra?.used ?? 0) >= 0.01 else { return .normal }
+        return (weekCreditSpend ?? .infinity) >= 0.01 ? .warning : .normal
     }
 
     /// One notice per session, the first time it starts costing credits.
@@ -313,6 +322,19 @@ final class UsageStore: ObservableObject {
         UserDefaults.standard.set(period, forKey: key)
         let free = timeUntil(blockingWindow?.resetsAt).map { "Free again in \($0). " } ?? ""
         Notifier.send("💸 Spending credits now", free + "\(Pet.name) loses 10 XP per \(money(1, currency)) spent.")
+    }
+
+    /// A notice each time this month's total passes another step. The first reading only sets the
+    /// baseline, so spending from before this existed isn't announced.
+    private func notifyCreditTotal() {
+        guard let x = extra, x.enabled, let used = x.used else { return }
+        let d = UserDefaults.standard, key = "creditAlert.lastUsed"
+        let last = d.object(forKey: key) as? Double
+        d.set(used, forKey: key)
+        guard let last, let mark = CreditAlert.crossed(from: last, to: used, step: creditAlertStep) else { return }
+        Notifier.send("💸 Over \(money(mark, x.currency)) in credits this month",
+                      "You've spent \(money(used, x.currency)) so far."
+                          + (x.remaining.map { " \(money($0, x.currency)) left under your limit." } ?? ""))
     }
 
     /// One heads-up per session when the last hour's pace fills it within 15 minutes.
@@ -844,6 +866,13 @@ struct UsagePanel: View {
                     Toggle("Open with \(HotKey.display)" + (store.hotKeyFailed ? " (in use by another app)" : ""),
                            isOn: $store.hotKeyEnabled)
                     Toggle("Alarm sound at 100% and on reset", isOn: $store.alarmSound)
+                    Picker("Credit spending alerts", selection: $store.creditAlertStep) {
+                        Text("Off").tag(0.0)
+                        ForEach(CreditAlert.steps, id: \.self) {
+                            Text("Every \(money($0, store.currency)) in a month").tag($0)
+                        }
+                    }
+                    .pickerStyle(.menu)
                     Toggle("Launch at login", isOn: Binding(get: { store.launchAtLogin },
                                                             set: { store.setLaunchAtLogin($0) }))
                 } label: {
@@ -902,8 +931,7 @@ struct UsagePanel: View {
         if x.enabled, let used = x.used {
             let c = x.currency
             let spent = money(used, c)
-            // Spending credits is never "fine": any spend shows at least the warning color.
-            let spendSeverity: Severity = used >= 0.01 ? .warning : .normal
+            let spendSeverity = store.creditSeverity
             if let limit = x.limit, let left = x.remaining {
                 let util = x.utilization ?? (limit > 0 ? used / limit * 100 : 0)
                 let sev = max(severity(util, store.thresholds), spendSeverity)
@@ -921,21 +949,23 @@ struct UsagePanel: View {
                 }
             } else {
                 // No monthly limit: what's left can't be known, so show what's been spent, without a bar.
-                let week = store.weekCreditSpend.map { money($0, c) }
+                let week = store.weekCreditSpend.map {
+                    $0 < 0.01 ? "none" : (theme.id == .terminal ? "-" : "−") + money($0, c)
+                }
                 let color = spendSeverity == .normal ? nil : theme.color(spendSeverity)
-                let headline = (spendSeverity == .normal ? "" : theme.id == .terminal ? "-" : "−") + spent
+                let headline = (used < 0.01 ? "" : theme.id == .terminal ? "-" : "−") + spent
                 switch theme.id {
                 case .rpg:
                     UsageRow(theme: theme, label: "🪙 GOLD", utilization: 0, severity: spendSeverity,
-                             detail: "Lost this month" + (week.map { " · −\($0) in 7 days" } ?? "") + " · no cap",
+                             detail: "Lost this month" + (week.map { " · \($0) in 7 days" } ?? "") + " · no cap",
                              remainingOverride: headline, showsBar: false, valueColor: color)
                 case .terminal:
                     UsageRow(theme: theme, label: "credits", utilization: 0, severity: spendSeverity,
-                             detail: "# this month" + (week.map { ", -\($0) last 7d" } ?? "") + ", no cap",
+                             detail: "# this month" + (week.map { ", \($0) last 7d" } ?? "") + ", no cap",
                              remainingOverride: headline, showsBar: false, valueColor: color)
                 default:
                     UsageRow(theme: theme, label: "Usage credits", utilization: 0, severity: spendSeverity,
-                             detail: "This month" + (week.map { " · −\($0) in last 7 days" } ?? "") + " · no limit",
+                             detail: "This month" + (week.map { " · \($0) in last 7 days" } ?? "") + " · no limit",
                              remainingOverride: headline, showsBar: false, valueColor: color)
                 }
             }

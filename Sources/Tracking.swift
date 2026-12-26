@@ -116,6 +116,21 @@ enum Alarm {
     }
 }
 
+// MARK: - Credit spending alerts
+
+enum CreditAlert {
+    static let steps: [Double] = [10, 25, 50]
+
+    /// The multiple of `step` that this month's spending just passed, if any.
+    /// A drop in `used` means the monthly total reset, so it counts from zero again.
+    static func crossed(from last: Double, to used: Double, step: Double) -> Double? {
+        guard step > 0 else { return nil }
+        let base = used >= last ? last : 0
+        let passed = (used / step).rounded(.down)
+        return passed > (base / step).rounded(.down) ? passed * step : nil
+    }
+}
+
 // MARK: - Achievements
 
 struct Achievement: Identifiable {
@@ -136,7 +151,7 @@ enum Achievements {
                     symbol: "moon.stars.fill"),
         Achievement(id: "codeMonkey", name: "Code Monkey", detail: "Claude Code is 75%+ of your week",
                     symbol: "chevron.left.forwardslash.chevron.right"),
-        Achievement(id: "underBudget", name: "Under Budget", detail: "Finish a week below 80%",
+        Achievement(id: "underBudget", name: "Room to Spare", detail: "Finish a week below 80%",
                     symbol: "leaf.fill"),
         // Keeps its old id so an earlier unlock carries over.
         Achievement(id: "bigSpender", name: "Over Budget", detail: "Spent 10+ in extra credits in a month",
