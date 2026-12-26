@@ -9,7 +9,7 @@ A macOS menu bar app that keeps an eye on your Claude plan limits and extra-usag
 - **Session (5h) and weekly limits**: how much you've used and when each one resets.
 - **Forecasts**: where your week will land at your current pace, or when you'd hit the limit.
 - **Extra-usage credits**: what you've spent this month and, if you set a monthly limit, how much is left. Without a limit, it shows this month's spending and the last 7 days, because Claude doesn't report your credit balance. Spending is shown as a negative amount, because it's money on top of your plan.
-- **Week tab**: a chart of your week against an even pace, how much each product used (Claude Code, Chat), Claude Code usage by project, and last week's report card.
+- **Week tab**: a chart of your week against an even pace, how much each product used (Claude Code, Chat), Claude Code usage by project on this Mac, and last week's report card.
 - **Trophies tab**: Bit's level, XP and achievements.
 
 ![The Now, Week and Trophies tabs](docs/images/tabs.png)
@@ -94,7 +94,7 @@ From the ⚙️ menu you can turn on **Launch at login**. Press **⌥⌘U** anyw
 ## How it works
 
 - **Usage data:** the app reads Claude Code's sign-in token from your Keychain (item `Claude Code-credentials`). It asks Claude's usage endpoint for the same numbers you see on claude.ai → Settings → Usage. The token is only read: never refreshed, changed or stored anywhere else.
-- **Per-project usage:** estimated from Claude Code's local session logs in `~/.claude/projects`.
+- **Per-project usage:** estimated from Claude Code's local session logs in `~/.claude/projects`. It only covers this Mac, while the limits, credits and product split are for your whole account.
 - **Saved data:** history for the chart and forecasts is stored in `~/Library/Application Support/ClaudeUsageBar/`. Settings, XP and achievements are kept in the app's preferences.
 
 ## Regenerating these images

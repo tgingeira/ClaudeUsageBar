@@ -67,9 +67,9 @@ struct Theme {
 
     var projectsTitle: String {
         switch id {
-        case .terminal: return "# claude_code --by-project"
-        case .rpg: return "BATTLES BY REALM"
-        default: return "Claude Code by project"
+        case .terminal: return "# claude_code --by-project --this-mac"
+        case .rpg: return "BATTLES BY REALM (THIS MAC)"
+        default: return "Claude Code by project (this Mac)"
         }
     }
 
