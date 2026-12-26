@@ -295,6 +295,15 @@ final class UsageStore: ObservableObject {
 
     var currency: String { extra?.currency ?? "USD" }
 
+    /// Credits spent in the last 7 days; nil when there are none, or when the saved readings
+    /// don't go back far enough to tell.
+    var weekCreditSpend: Double? {
+        let from = now.addingTimeInterval(-7 * 86400)
+        guard history.hasCreditReading(before: from) else { return nil }
+        let spent = history.creditsSpent(from: from, to: now)
+        return spent >= 0.01 ? spent : nil
+    }
+
     /// One notice per session, the first time it starts costing credits.
     private func notifyCreditSpend() {
         guard creditsDraining else { return }
@@ -435,6 +444,8 @@ struct UsageRow: View {
     let severity: Severity
     let detail: String
     var remainingOverride: String? = nil
+    var showsBar = true
+    var valueColor: Color? = nil    // nil keeps the normal text color
 
     var body: some View {
         let remaining = theme.showsRemaining
@@ -445,8 +456,9 @@ struct UsageRow: View {
                 Spacer()
                 Text(remainingOverride ?? "\(Int(shown.rounded()))%")
                     .font(theme.font(12, .semibold)).monospacedDigit()
+                    .foregroundStyle(valueColor ?? theme.foreground)
             }
-            ThemedBar(theme: theme, fraction: shown / 100, color: theme.color(severity))
+            if showsBar { ThemedBar(theme: theme, fraction: shown / 100, color: theme.color(severity)) }
             if !detail.isEmpty {
                 Text(detail).font(theme.font(10)).foregroundStyle(theme.secondary)
             }
@@ -888,36 +900,47 @@ struct UsagePanel: View {
     @ViewBuilder
     private func extraRow(_ x: ExtraUsage, _ theme: Theme) -> some View {
         if x.enabled, let used = x.used {
-            let util = x.utilization ?? (x.limit.map { $0 > 0 ? used / $0 * 100 : 0 } ?? 0)
-            // Spending credits is never "fine": any spend shows at least the warning color.
-            let sev = max(severity(util, store.thresholds), used >= 0.01 ? .warning : .normal)
             let c = x.currency
-            // Headline: the credit balance when known, else what's left under the monthly cap.
-            let total = x.balance.map { $0 + (x.promo ?? 0) } ?? x.remaining
             let spent = money(used, c)
-            let cap = x.limit.map { money($0, c) }
-            let leftStr = (x.balance != nil ? x.remaining : nil).map { " · " + money($0, c) + " left under cap" } ?? ""
-            VStack(alignment: .leading, spacing: 6) {
+            // Spending credits is never "fine": any spend shows at least the warning color.
+            let spendSeverity: Severity = used >= 0.01 ? .warning : .normal
+            if let limit = x.limit, let left = x.remaining {
+                let util = x.utilization ?? (limit > 0 ? used / limit * 100 : 0)
+                let sev = max(severity(util, store.thresholds), spendSeverity)
+                let cap = money(limit, c)
                 switch theme.id {
                 case .rpg:
                     UsageRow(theme: theme, label: "🪙 GOLD", utilization: util, severity: sev,
-                             detail: "−\(spent) gold lost" + (cap.map { " of \($0) cap" } ?? "") + leftStr,
-                             remainingOverride: total.map { money($0, c) })
+                             detail: "−\(spent) gold lost of \(cap) cap", remainingOverride: money(left, c))
                 case .terminal:
                     UsageRow(theme: theme, label: "credits", utilization: util, severity: sev,
-                             detail: "# spent -\(spent)" + (cap.map { " of \($0) cap" } ?? "") + leftStr,
-                             remainingOverride: total.map { money($0, c) })
+                             detail: "# spent -\(spent) of \(cap) cap", remainingOverride: money(left, c))
                 default:
                     UsageRow(theme: theme, label: "Usage credits", utilization: util, severity: sev,
-                             detail: "−\(spent) this month" + (cap.map { " · cap \($0)" } ?? "") + leftStr,
-                             remainingOverride: total.map { money($0, c) + (x.balance != nil ? "" : " left") })
+                             detail: "−\(spent) this month · cap \(cap)", remainingOverride: money(left, c) + " left")
                 }
-                if let p = x.promo, p > 0 {
-                    Text("Includes \(money(p, c)) promo credits").font(theme.font(10)).foregroundStyle(theme.secondary)
+            } else {
+                // No monthly limit: what's left can't be known, so show what's been spent, without a bar.
+                let week = store.weekCreditSpend.map { money($0, c) }
+                let color = spendSeverity == .normal ? nil : theme.color(spendSeverity)
+                let headline = (spendSeverity == .normal ? "" : theme.id == .terminal ? "-" : "−") + spent
+                switch theme.id {
+                case .rpg:
+                    UsageRow(theme: theme, label: "🪙 GOLD", utilization: 0, severity: spendSeverity,
+                             detail: "Lost this month" + (week.map { " · −\($0) in 7 days" } ?? "") + " · no cap",
+                             remainingOverride: headline, showsBar: false, valueColor: color)
+                case .terminal:
+                    UsageRow(theme: theme, label: "credits", utilization: 0, severity: spendSeverity,
+                             detail: "# this month" + (week.map { ", -\($0) last 7d" } ?? "") + ", no cap",
+                             remainingOverride: headline, showsBar: false, valueColor: color)
+                default:
+                    UsageRow(theme: theme, label: "Usage credits", utilization: 0, severity: spendSeverity,
+                             detail: "This month" + (week.map { " · −\($0) in last 7 days" } ?? "") + " · no limit",
+                             remainingOverride: headline, showsBar: false, valueColor: color)
                 }
             }
         } else {
-            Text("Extra usage: off").font(theme.font(11)).foregroundStyle(theme.secondary)
+            Text("Extra usage: " + (x.enabled ? "on" : "off")).font(theme.font(11)).foregroundStyle(theme.secondary)
         }
     }
 }

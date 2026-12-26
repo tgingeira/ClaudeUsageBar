@@ -16,22 +16,11 @@ struct LimitWindow: Identifiable {
 struct ExtraUsage {
     let enabled: Bool
     let used: Double?            // in currency units (converted from minor units)
-    let limit: Double?
+    let limit: Double?           // the monthly limit, when one is set
     let utilization: Double?
     let currency: String
-    let balance: Double?         // prepaid credit balance, when the account has one
-    let promo: Double?           // promotional credits, when the account has any
 
     var remaining: Double? { limit.map { max(0, $0 - (used ?? 0)) } }
-    /// What can actually be spent right now: the cap left, further limited by the balance if there is one.
-    var available: Double? {
-        switch (remaining, balance.map { $0 + (promo ?? 0) }) {
-        case let (r?, b?): return min(r, b)
-        case let (r?, nil): return r
-        case let (nil, b?): return b
-        default: return nil
-        }
-    }
 }
 
 struct BreakdownRow: Identifiable {
@@ -151,10 +140,8 @@ enum UsageAPI {
             t.warning = number(meter["warning"]) ?? t.warning
             t.critical = number(meter["critical"]) ?? t.critical
         }
-        let spend = json["spend"] as? [String: Any]
         return Result(windows: parseWindows(json),
-                      extra: parseExtra(json["extra_usage"], balance: parseMoney(spend?["balance"]),
-                                        promo: parseMoney(json["promo_credits"])),
+                      extra: parseExtra(json["extra_usage"]),
                       breakdown: parseBreakdown(json["seven_day_breakdown"]), thresholds: t, plan: plan)
     }
 
@@ -174,18 +161,7 @@ enum UsageAPI {
         }
     }
 
-    /// Money comes as {amount_minor, exponent, currency}, sometimes wrapped as {money: {...}}
-    /// or {amount: ...}; returns the amount in currency units.
-    static func parseMoney(_ v: Any?) -> Double? {
-        if let n = number(v) { return n }
-        guard let obj = v as? [String: Any] else { return nil }
-        if let inner = obj["money"] { return parseMoney(inner) }
-        if let minor = number(obj["amount_minor"]) { return minor / pow(10, number(obj["exponent"]) ?? 2) }
-        if let amount = number(obj["amount"]) { return amount }
-        return nil
-    }
-
-    static func parseExtra(_ value: Any?, balance: Double?, promo: Double?) -> ExtraUsage? {
+    static func parseExtra(_ value: Any?) -> ExtraUsage? {
         guard let obj = value as? [String: Any] else { return nil }
         let enabled = (obj["is_enabled"] as? Bool) ?? false
         // Amounts are in minor units (e.g. cents); decimal_places gives the exponent.
@@ -193,7 +169,7 @@ enum UsageAPI {
         let used = number(obj["used_credits"]).map { $0 / scale }
         let limit = number(obj["monthly_limit"]).map { $0 / scale }
         return ExtraUsage(enabled: enabled, used: used, limit: limit, utilization: number(obj["utilization"]),
-                          currency: (obj["currency"] as? String) ?? "USD", balance: balance, promo: promo)
+                          currency: (obj["currency"] as? String) ?? "USD")
     }
 
     static func parseBreakdown(_ value: Any?) -> [BreakdownRow] {

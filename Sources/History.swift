@@ -53,6 +53,11 @@ final class History {
         let pts = withCredits[start...].compactMap(\.credits)
         return zip(pts, pts.dropFirst()).reduce(0) { $0 + ($1.1 >= $1.0 ? $1.1 - $1.0 : $1.1) }
     }
+
+    /// Whether credit readings go back at least to `date`.
+    func hasCreditReading(before date: Date) -> Bool {
+        samples.contains { $0.credits != nil && $0.t <= date }
+    }
 }
 
 func samePeriod(_ a: Date?, _ b: Date?) -> Bool {

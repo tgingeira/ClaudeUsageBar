@@ -59,7 +59,7 @@ enum DemoData {
             LimitWindow(id: "seven_day", label: "Weekly (all models)", utilization: week, resetsAt: weekReset),
         ]
         store.extra = ExtraUsage(enabled: true, used: spent, limit: 40, utilization: spent / 40 * 100,
-                                 currency: currency, balance: nil, promo: nil)
+                                 currency: currency)
         store.breakdown = [
             BreakdownRow(id: "claude_code", name: "Claude Code", percentOfLimit: week * 0.68, percent: 68),
             BreakdownRow(id: "chat", name: "Chat", percentOfLimit: week * 0.32, percent: 32),

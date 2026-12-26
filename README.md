@@ -8,7 +8,7 @@ A macOS menu bar app that keeps an eye on your Claude plan limits and extra-usag
 
 - **Session (5h) and weekly limits**: how much you've used and when each one resets.
 - **Forecasts**: where your week will land at your current pace, or when you'd hit the limit.
-- **Extra-usage credits**: what you've spent this month and how much is left under your cap. Spending is shown as a negative amount, because it's money on top of your plan.
+- **Extra-usage credits**: what you've spent this month and, if you set a monthly limit, how much is left. Without a limit, it shows this month's spending and the last 7 days, because Claude doesn't report your credit balance. Spending is shown as a negative amount, because it's money on top of your plan.
 - **Week tab**: a chart of your week against an even pace, how much each product used (Claude Code, Chat), Claude Code usage by project, and last week's report card.
 - **Trophies tab**: Bit's level, XP and achievements.
 
