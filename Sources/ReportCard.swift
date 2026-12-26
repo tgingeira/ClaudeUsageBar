@@ -103,7 +103,7 @@ enum ReportCard {
     static func notificationBody(_ r: WeekReport) -> String {
         var parts = ["\(Int(r.used.rounded()))% used"]
         if let d = r.busiestDay { parts.append("busiest day \(weekdayName(d))") }
-        if let p = r.topProject { parts.append("top project \(p)") }
+        if let p = r.topProject { parts.append("top project on this Mac: \(p)") }
         if let c = r.creditsSpent { parts.append("−" + money(c, r.currency ?? "USD") + " in credits") }
         return parts.joined(separator: " · ") + ". " + r.verdict
     }

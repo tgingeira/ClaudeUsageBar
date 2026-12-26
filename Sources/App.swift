@@ -644,6 +644,9 @@ struct ReportCardView: View {
                     Text(r.verdict).font(theme.font(11, .medium)).fixedSize(horizontal: false, vertical: true)
                     Text(line1).font(theme.font(10)).foregroundStyle(theme.secondary)
                     if let line2 { Text(line2).font(theme.font(10)).foregroundStyle(theme.secondary) }
+                    if let topProjectLine {
+                        Text(topProjectLine).font(theme.font(10)).foregroundStyle(theme.secondary)
+                    }
                     if let c = r.creditsSpent {
                         Text("−" + money(c, r.currency ?? "USD") + " in extra credits")
                             .font(theme.font(10, .semibold)).foregroundStyle(theme.critical)
@@ -679,12 +682,15 @@ struct ReportCardView: View {
         return s
     }
 
+    /// Projects come from this Mac's session logs, unlike the rest of the report.
+    private var topProjectLine: String? {
+        guard let p = report.topProject, let s = report.topProjectShare else { return nil }
+        return "Top on this Mac: \(p) (\(Int((s * 100).rounded()))%)"
+    }
+
     private var line2: String? {
         var parts: [String] = []
         if let d = report.busiestDay { parts.append("Busiest: \(weekdayName(d))") }
-        if let p = report.topProject, let s = report.topProjectShare {
-            parts.append("Top: \(p) (\(Int((s * 100).rounded()))%)")
-        }
         if report.streak > 0 { parts.append("🔥 \(report.streak)") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
